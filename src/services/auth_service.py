@@ -1,0 +1,242 @@
+"""
+Authentication Service — JWT token management, MFA/TOTP, account lockout.
+
+Security features (from A2 sequence diagrams):
+- JWT access tokens with 15-minute expiry (NFR3)
+- Refresh tokens for session continuity without re-auth
+- TOTP-based MFA using pyotp (NFR2: 5-min window, 3 attempts)
+- Account lockout after 5 failed attempts for 30 minutes (NFR1)
+- Token blacklisting on logout via Redis
+- All auth events logged to tamper-proof audit trail
+"""
+
+from datetime import datetime, timedelta, timezone
+from typing import Optional, Dict, Any
+from uuid import UUID
+import pyotp
+import qrcode
+import qrcode.constants
+import io
+import base64
+
+from jose import jwt, JWTError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+
+from config.security_config import settings
+from src.models.user import User
+from src.utils.crypto import (
+    hash_password,
+    verify_password,
+    encrypt_data,
+    decrypt_data,
+)
+
+
+# --- JWT Token Creation ---
+
+def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
+    """
+    Create a signed JWT access token.
+    Input: payload dict (sub, role, etc.), optional custom expiry
+    Output: encoded JWT string
+    Security: Short-lived (15 min default), signed with HS256.
+    """
+    to_encode = data.copy()
+    expire = datetime.now(timezone.utc) + (
+        expires_delta or timedelta(minutes=settings.jwt_access_token_expire_minutes)
+    )
+    to_encode.update({
+        "exp": expire,
+        "iat": datetime.now(timezone.utc),
+        "type": "access",
+    })
+    return jwt.encode(to_encode, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+
+
+def create_refresh_token(data: Dict[str, Any]) -> str:
+    """
+    Create a signed JWT refresh token.
+    Input: payload dict
+    Output: encoded JWT string
+    Security: Longer-lived (24h), used only to get new access tokens.
+    """
+    to_encode = data.copy()
+    expire = datetime.now(timezone.utc) + timedelta(
+        minutes=settings.jwt_refresh_token_expire_minutes
+    )
+    to_encode.update({
+        "exp": expire,
+        "iat": datetime.now(timezone.utc),
+        "type": "refresh",
+    })
+    return jwt.encode(to_encode, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+
+
+def decode_token(token: str) -> Optional[Dict[str, Any]]:
+    """
+    Decode and verify a JWT token.
+    Input: encoded JWT string
+    Output: decoded payload dict, or None if invalid/expired
+    Security: Verifies signature and expiration automatically.
+    """
+    try:
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+        )
+        return payload
+    except JWTError:
+        return None
+
+
+# --- MFA / TOTP ---
+
+def generate_mfa_secret() -> str:
+    """
+    Generate a new TOTP secret for MFA setup.
+    Output: base32-encoded secret string
+    Security: Random secret unique per user.
+    """
+    return pyotp.random_base32()
+
+
+def get_mfa_qr_code(secret: str, username: str) -> str:
+    """
+    Generate a QR code image for MFA setup (base64 encoded).
+    Input: TOTP secret, username for label
+    Output: base64-encoded PNG image
+    Security: QR code shown once during setup, secret encrypted before storage.
+    """
+    totp = pyotp.TOTP(secret)
+    provisioning_uri = totp.provisioning_uri(
+        name=username,
+        issuer_name=settings.mfa_issuer_name,
+    )
+    qr = qrcode.QRCode(
+        version=1,
+        error_correction=qrcode.constants.ERROR_CORRECT_L,
+        box_size=10,
+        border=4,
+    )
+    qr.add_data(provisioning_uri)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="black", back_color="white")
+    buffer = io.BytesIO()
+    img.save(buffer, format="PNG")
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+def verify_totp(secret: str, code: str) -> bool:
+    """
+    Verify a TOTP code against the user's secret.
+    Input: base32 secret, 6-digit TOTP code
+    Output: True if valid within the current time window
+    Security: valid_window=1 allows 30-second clock skew tolerance.
+    """
+    totp = pyotp.TOTP(secret)
+    return totp.verify(code, valid_window=1)
+
+
+# --- Account Lockout ---
+
+async def check_and_handle_lockout(
+    db: AsyncSession,
+    user: User,
+    login_success: bool,
+) -> None:
+    """
+    Handle failed login tracking and account lockout.
+    Input: database session, user object, whether login succeeded
+    Security: Locks account for 30 minutes after 5 failed attempts (NFR1).
+    """
+    if login_success:
+        # Reset counter on successful login
+        user.failed_login_attempts = 0
+        user.locked_until = None
+        user.last_login = datetime.now(timezone.utc)
+    else:
+        user.failed_login_attempts += 1
+        if user.failed_login_attempts >= 5:
+            user.locked_until = datetime.now(timezone.utc) + timedelta(minutes=30)
+    await db.commit()
+
+
+# --- User Lookup ---
+
+async def get_user_by_username(db: AsyncSession, username: str) -> Optional[User]:
+    """
+    Fetch a user by username.
+    Input: database session, username string
+    Output: User object or None
+    Security: Uses parameterized query — immune to SQL injection.
+    """
+    result = await db.execute(select(User).where(User.username == username))
+    return result.scalar_one_or_none()
+
+
+async def get_user_by_id(db: AsyncSession, user_id: UUID) -> Optional[User]:
+    """
+    Fetch a user by UUID.
+    Input: database session, user UUID
+    Output: User object or None
+    """
+    result = await db.execute(select(User).where(User.id == user_id))
+    return result.scalar_one_or_none()
+
+
+# --- User Registration ---
+
+async def create_user(
+    db: AsyncSession,
+    username: str,
+    email: str,
+    password: str,
+    role: str = "viewer",
+) -> User:
+    """
+    Create a new administrator account.
+    Input: db session, credentials, role
+    Output: created User object
+    Security: Password is hashed with bcrypt before storage.
+    """
+    user = User(
+        username=username,
+        email=email,
+        password_hash=hash_password(password),
+        role=role,
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+# --- MFA Setup ---
+
+async def setup_mfa(db: AsyncSession, user: User) -> Dict[str, str]:
+    """
+    Enable MFA for a user — generates secret and QR code.
+    Input: db session, user object
+    Output: dict with secret and base64 QR code image
+    Security: Secret is encrypted with Fernet before database storage.
+    """
+    secret = generate_mfa_secret()
+    user.mfa_secret_encrypted = encrypt_data(secret)
+    user.mfa_enabled = True
+    await db.commit()
+    qr_code = get_mfa_qr_code(secret, user.username)
+    return {"secret": secret, "qr_code": qr_code}
+
+
+def get_decrypted_mfa_secret(user: User) -> Optional[str]:
+    """
+    Decrypt a user's MFA secret for TOTP verification.
+    Input: user object with encrypted MFA secret
+    Output: plaintext base32 secret
+    Security: Decryption happens in memory only, never logged.
+    """
+    if not user.mfa_secret_encrypted:
+        return None
+    return decrypt_data(user.mfa_secret_encrypted)

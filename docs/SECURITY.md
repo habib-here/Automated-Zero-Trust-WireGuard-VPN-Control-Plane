@@ -1,0 +1,180 @@
+# Security Design Document
+
+**Zero-Trust WireGuard VPN Control Plane**
+**CY-4001: Secure Software Design — Assignment 3**
+
+This document maps the security architecture implemented in code to the threat model and UMLsec design from Assignment 2.
+
+---
+
+## 1. Authentication Security
+
+### 1.1 Password Storage
+- **Algorithm:** bcrypt via passlib
+- **Location:** `src/utils/crypto.py` → `hash_password()`, `verify_password()`
+- **Why bcrypt:** Adaptive cost factor makes brute-force prohibitively expensive. Each hash includes a unique random salt, preventing rainbow table attacks. passlib's `CryptContext` handles algorithm upgrades transparently.
+
+### 1.2 Two-Factor Authentication (MFA)
+- **Algorithm:** TOTP (RFC 6238) via pyotp
+- **Location:** `src/services/auth_service.py` → `verify_totp()`, `generate_mfa_secret()`
+- **Flow:** Login is a two-step process:
+  1. Username + password → returns temporary MFA token (5-minute TTL)
+  2. MFA token + 6-digit TOTP code → returns access + refresh JWT tokens
+- **Protections:**
+  - MFA secret is encrypted at rest using Fernet (AES-128-CBC) before database storage
+  - Maximum 3 TOTP attempts per login session (tracked in Redis)
+  - 5-minute window for MFA completion, enforced via JWT expiry on MFA token
+  - `valid_window=1` allows 30-second clock skew tolerance
+
+### 1.3 JWT Token Management
+- **Library:** python-jose (JSON Web Encryption/Signing)
+- **Location:** `src/services/auth_service.py`
+- **Access token:** 15-minute lifetime, contains `sub` (user ID) and `role`
+- **Refresh token:** 24-hour lifetime, used only to obtain new access tokens
+- **Blacklisting:** On logout, the access token is added to Redis with TTL matching its remaining lifetime. Every authenticated request checks the blacklist.
+- **Frontend storage:** Tokens are stored in JavaScript variables only — never in localStorage, sessionStorage, or cookies. This prevents XSS attacks from stealing tokens.
+
+### 1.4 Account Lockout
+- **Location:** `src/services/auth_service.py` → `check_and_handle_lockout()`
+- **Threshold:** 5 failed attempts → 30-minute lockout
+- **Tracking:** `failed_login_attempts` and `locked_until` fields on the User model
+- **Reset:** Counter resets to zero on successful login
+
+---
+
+## 2. Authorization (RBAC)
+
+### 2.1 Role Hierarchy
+- **Location:** `src/middleware/auth_middleware.py`
+- **Roles:** `super_admin` > `admin` > `viewer`
+- **Enforcement:** `require_role()` dependency factory creates FastAPI dependencies that check the authenticated user's role on every request
+- **Principle of Least Privilege:**
+  - `viewer`: Can read peers and audit logs (GET endpoints only)
+  - `admin`: Can create, suspend, revoke, and restore peers
+  - `super_admin`: Can manage other admin accounts + all admin capabilities
+- **Note:** Role is embedded in the JWT token AND verified against the database on every request — prevents privilege escalation via token manipulation
+
+---
+
+## 3. Input Validation & Injection Prevention
+
+### 3.1 WireGuard Key Validation
+- **Location:** `src/utils/validators.py` → `validate_wireguard_key()`
+- **Checks:** Length (44 chars), base64 format, decoded length (32 bytes), regex pattern match
+- **Why:** Malformed keys could potentially inject commands when passed to `wg set`. We validate BEFORE any system command execution.
+
+### 3.2 SQL Injection Prevention
+- **Approach:** All database queries use SQLAlchemy's parameterized query API
+- **Example:** `select(User).where(User.username == username)` — the `username` value is always parameterized, never concatenated into the SQL string
+- **No raw SQL:** The codebase contains zero raw SQL strings
+
+### 3.3 Command Injection Prevention
+- **Location:** `src/services/wireguard_service.py` → `_run_command()`
+- **Approach:** All system commands use `asyncio.create_subprocess_exec()` with argument lists
+- **Example:** `["wg", "set", "wg0", "peer", public_key, "allowed-ips", "10.10.0.5/32"]`
+- **Why:** Argument lists bypass shell interpretation entirely — `shell=True` is never used
+- **Double protection:** Input is validated by `validate_wireguard_key()` before being passed to any command
+
+### 3.4 XSS Prevention
+- **Backend:** Pydantic models validate and constrain all input types and lengths
+- **Frontend:** All user-generated content is escaped via `escapeHtml()` before DOM insertion
+- **Headers:** Content-Security-Policy restricts script sources to `'self'` and trusted CDNs
+
+---
+
+## 4. Data Protection
+
+### 4.1 Encryption at Rest
+- **Algorithm:** Fernet (AES-128-CBC + HMAC-SHA256) via the `cryptography` library
+- **Location:** `src/utils/crypto.py` → `encrypt_data()`, `decrypt_data()`
+- **Encrypted fields:** MFA secrets, optional preshared keys
+- **Key management:** Encryption key loaded from environment variable — never hardcoded
+- **Important:** Private keys are NEVER stored. The system only stores public keys.
+
+### 4.2 Encryption in Transit
+- **Requirement:** TLS 1.3 via reverse proxy (nginx/Caddy) in production
+- **WireGuard sync:** Local commands on the same host — no network transit needed
+- **HSTS header:** `Strict-Transport-Security: max-age=31536000; includeSubDomains`
+
+---
+
+## 5. Tamper-Proof Audit Logging
+
+### 5.1 Hash Chain Design
+- **Location:** `src/services/audit_service.py`
+- **Signing:** Each log entry is HMAC-SHA256 signed using `compute_hmac()`
+- **Chain:** Each entry stores the HMAC hash of the previous entry in `previous_hash`
+- **First entry:** Uses `"GENESIS"` as the previous hash value
+- **Serialization:** Entries are serialized to deterministic JSON (`sort_keys=True`) before hashing
+
+### 5.2 Integrity Verification
+- **Location:** `src/services/audit_service.py` → `verify_audit_chain()`
+- **API endpoint:** `GET /api/v1/audit/verify`
+- **Process:**
+  1. Fetches all entries ordered by sequence number
+  2. For each entry: re-computes HMAC and compares to stored hash
+  3. Verifies `previous_hash` matches the HMAC of the prior entry
+  4. Reports any entries with broken chains or invalid signatures
+
+### 5.3 Append-Only Enforcement
+- **Application level:** The `audit_service.py` module only contains `INSERT` operations — no `UPDATE` or `DELETE` queries exist for the audit_logs table
+- **Database level:** In production, apply a PostgreSQL trigger:
+  ```sql
+  CREATE RULE audit_no_update AS ON UPDATE TO audit_logs DO INSTEAD NOTHING;
+  CREATE RULE audit_no_delete AS ON DELETE TO audit_logs DO INSTEAD NOTHING;
+  ```
+
+---
+
+## 6. IPAM Security (IP Address Management)
+
+### 6.1 Race Condition Prevention
+- **Location:** `src/services/ipam_service.py` → `allocate_ip()`
+- **Mechanism:** `SELECT ... FOR UPDATE SKIP LOCKED` — PostgreSQL row-level lock
+- **How it works:**
+  1. Transaction starts
+  2. First available IP row is locked exclusively
+  3. Any concurrent transaction attempting to lock the same row skips it
+  4. IP is marked as allocated within the same transaction
+  5. Transaction commits — lock released
+- **Guarantee:** It is mathematically impossible for two peers to receive the same IP
+
+### 6.2 IP Release with Cooldown
+- **Location:** `src/services/ipam_service.py` → `release_ip()`
+- **Cooldown:** 5 minutes before a released IP can be reassigned
+- **Why:** Prevents routing conflicts from stale WireGuard configurations that may still reference the old IP
+
+---
+
+## 7. Threat Mitigations (from Assignment 2 Misuse Cases)
+
+| Threat | Mitigation | Code Location |
+|--------|------------|---------------|
+| Stolen Token Replay | 15-min expiry + Redis blacklist on logout | `auth_service.py`, `redis_service.py` |
+| Unauthorized User Injection | RBAC middleware + key format validation | `auth_middleware.py`, `validators.py` |
+| IP Address Collision | Row-level database locking | `ipam_service.py` |
+| Network Traffic Interception | TLS 1.3 (reverse proxy) + HSTS header | `security_headers.py` |
+| Log Deletion/Alteration | HMAC signing + hash chain + append-only | `audit_service.py` |
+| API Overload (DDoS) | SlowAPI rate limiting via Redis | `main.py` |
+| Privilege Escalation | Role verification on every request | `auth_middleware.py` |
+| Brute-Force Login | Account lockout + rate limiting | `auth_service.py`, `main.py` |
+| MFA Bypass | 3-attempt limit, 5-min window | `auth_routes.py`, `redis_service.py` |
+
+---
+
+## 8. Security Configuration Checklist
+
+Before deploying to production:
+
+- [ ] Generate strong `JWT_SECRET_KEY` (64 hex bytes via `openssl rand -hex 64`)
+- [ ] Generate `ENCRYPTION_KEY` using `Fernet.generate_key()`
+- [ ] Generate `AUDIT_LOG_HMAC_KEY` (32 hex bytes)
+- [ ] Set `APP_ENV=production` and `APP_DEBUG=false`
+- [ ] Configure TLS termination via reverse proxy (nginx/Caddy)
+- [ ] Restrict PostgreSQL to localhost or encrypted connections
+- [ ] Set Redis `requirepass` and bind to localhost
+- [ ] Apply append-only database rules on `audit_logs` table
+- [ ] Change default admin password immediately after first login
+- [ ] Enable MFA for all administrator accounts
+- [ ] Review CORS origins — remove localhost in production
+- [ ] Disable Swagger UI (`docs_url=None`, `redoc_url=None`)

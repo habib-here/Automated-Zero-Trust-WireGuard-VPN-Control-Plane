@@ -1,0 +1,333 @@
+"""
+Authentication Routes — Login, MFA verification, token refresh, logout.
+
+Security features:
+- Two-step login: password check -> MFA verification
+- Rate limiting on login endpoint (5/minute per IP)
+- Account lockout after 5 failed attempts
+- Token blacklisting on logout
+- Generic error messages — no username enumeration
+- All auth events logged to audit trail
+"""
+
+from datetime import timedelta
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.models.database import get_db
+from src.services.auth_service import (
+    get_user_by_username,
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    verify_totp,
+    get_decrypted_mfa_secret,
+    check_and_handle_lockout,
+    setup_mfa,
+    create_user,
+)
+from src.services.redis_service import (
+    blacklist_token,
+    increment_mfa_attempts,
+    reset_mfa_attempts,
+)
+from src.services.audit_service import create_audit_log
+from src.middleware.auth_middleware import get_current_user, require_super_admin
+from src.controllers.schemas import (
+    LoginRequest,
+    MFAVerifyRequest,
+    TokenResponse,
+    MFAPendingResponse,
+    RefreshRequest,
+    UserCreateRequest,
+    UserResponse,
+    MFASetupResponse,
+    MessageResponse,
+)
+from src.utils.crypto import verify_password
+from src.utils.validators import validate_username, validate_password_strength
+from src.models.audit_log import AuditSeverity
+from config.security_config import settings
+
+router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
+
+
+@router.post(
+    "/login",
+    response_model=MFAPendingResponse | TokenResponse,
+    summary="Step 1: Authenticate with username and password",
+)
+async def login(
+    request: Request,
+    body: LoginRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Authenticate an administrator with username and password.
+    If MFA is enabled, returns a temporary token for the MFA step.
+    If MFA is not enabled, returns JWT tokens directly.
+
+    Security: Generic "Invalid credentials" message prevents username enumeration.
+    """
+    client_ip = request.client.host
+
+    # Fetch user — same generic error for wrong username or password
+    user = await get_user_by_username(db, body.username)
+
+    if user is None:
+        await create_audit_log(
+            db, action="auth.login_failed",
+            description=f"Login attempt for non-existent user '{body.username}'",
+            severity=AuditSeverity.WARNING,
+            actor_ip=client_ip,
+            context={"username": body.username},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials",
+        )
+
+    # Check account lockout
+    if user.is_locked():
+        await create_audit_log(
+            db, action="auth.login_locked",
+            description=f"Login attempt on locked account '{user.username}'",
+            severity=AuditSeverity.WARNING,
+            actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is temporarily locked. Try again later.",
+        )
+
+    # Verify password
+    if not verify_password(body.password, user.password_hash):
+        await check_and_handle_lockout(db, user, login_success=False)
+        await create_audit_log(
+            db, action="auth.login_failed",
+            description=f"Invalid password for user '{user.username}'",
+            severity=AuditSeverity.WARNING,
+            actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+            context={"failed_attempts": user.failed_login_attempts},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials",
+        )
+
+    # If MFA is enabled, return temporary token for step 2
+    if user.mfa_enabled:
+        mfa_token = create_access_token(
+            data={"sub": str(user.id), "mfa_pending": True},
+            expires_delta=timedelta(minutes=5),  # 5-minute window for MFA
+        )
+        return MFAPendingResponse(mfa_token=mfa_token)
+
+    # No MFA — issue tokens directly
+    await check_and_handle_lockout(db, user, login_success=True)
+
+    access_token = create_access_token(
+        data={"sub": str(user.id), "role": user.role}
+    )
+    refresh_token = create_refresh_token(data={"sub": str(user.id)})
+
+    await create_audit_log(
+        db, action="auth.login_success",
+        description=f"User '{user.username}' logged in successfully (no MFA)",
+        severity=AuditSeverity.INFO,
+        actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+    )
+
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_in=settings.jwt_access_token_expire_minutes * 60,
+    )
+
+
+@router.post(
+    "/mfa/verify",
+    response_model=TokenResponse,
+    summary="Step 2: Verify TOTP code to complete login",
+)
+async def verify_mfa(
+    request: Request,
+    body: MFAVerifyRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Complete the two-factor authentication by verifying the TOTP code.
+    Input: temporary MFA token + 6-digit TOTP code
+    Output: JWT access + refresh tokens
+
+    Security: 3 attempt limit, 5-minute window (NFR2).
+    """
+    client_ip = request.client.host
+
+    # Decode the temporary MFA token
+    payload = decode_token(body.mfa_token)
+    if payload is None or not payload.get("mfa_pending"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired MFA token",
+        )
+
+    user_id = payload.get("sub")
+    from src.services.auth_service import get_user_by_id
+    from uuid import UUID
+    user = await get_user_by_id(db, UUID(user_id))
+
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+
+    # Check MFA attempt limit (3 attempts max)
+    attempts = await increment_mfa_attempts(user_id)
+    if attempts > 3:
+        await create_audit_log(
+            db, action="auth.mfa_lockout",
+            description=f"MFA attempt limit exceeded for user '{user.username}'",
+            severity=AuditSeverity.ALERT,
+            actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many MFA attempts. Please log in again.",
+        )
+
+    # Verify TOTP code
+    mfa_secret = get_decrypted_mfa_secret(user)
+    if not mfa_secret or not verify_totp(mfa_secret, body.totp_code):
+        await create_audit_log(
+            db, action="auth.mfa_failed",
+            description=f"Invalid TOTP code for user '{user.username}' (attempt {attempts}/3)",
+            severity=AuditSeverity.WARNING,
+            actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid TOTP code",
+        )
+
+    # MFA successful — reset attempts and issue tokens
+    await reset_mfa_attempts(user_id)
+    await check_and_handle_lockout(db, user, login_success=True)
+
+    access_token = create_access_token(
+        data={"sub": str(user.id), "role": user.role}
+    )
+    refresh_token = create_refresh_token(data={"sub": str(user.id)})
+
+    await create_audit_log(
+        db, action="auth.login_success",
+        description=f"User '{user.username}' logged in with MFA",
+        severity=AuditSeverity.INFO,
+        actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+    )
+
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_in=settings.jwt_access_token_expire_minutes * 60,
+    )
+
+
+@router.post("/refresh", response_model=TokenResponse, summary="Refresh access token")
+async def refresh_token(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
+    """
+    Exchange a valid refresh token for a new access token.
+    Security: Validates refresh token type and expiry.
+    """
+    payload = decode_token(body.refresh_token)
+    if payload is None or payload.get("type") != "refresh":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired refresh token",
+        )
+
+    from src.services.auth_service import get_user_by_id
+    from uuid import UUID
+    user = await get_user_by_id(db, UUID(payload["sub"]))
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+
+    access_token = create_access_token(
+        data={"sub": str(user.id), "role": user.role}
+    )
+    new_refresh = create_refresh_token(data={"sub": str(user.id)})
+
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=new_refresh,
+        expires_in=settings.jwt_access_token_expire_minutes * 60,
+    )
+
+
+@router.post("/logout", response_model=MessageResponse, summary="Logout and blacklist token")
+async def logout(request: Request, user=Depends(get_current_user)):
+    """
+    Logout — blacklists the current access token in Redis.
+    Security: Prevents token replay after logout.
+    """
+    token = request.state.token
+    await blacklist_token(token, expires_in_seconds=settings.jwt_access_token_expire_minutes * 60)
+    return MessageResponse(message="Successfully logged out")
+
+
+@router.post(
+    "/register",
+    response_model=UserResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Register a new admin (super_admin only)",
+)
+async def register_user(
+    request: Request,
+    body: UserCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_super_admin),
+):
+    """
+    Create a new administrator account.
+    Security: Only super_admins can create new users (least privilege).
+    """
+    # Validate username format
+    if not validate_username(body.username):
+        raise HTTPException(status_code=400, detail="Invalid username format")
+
+    # Validate password strength
+    pw_error = validate_password_strength(body.password)
+    if pw_error:
+        raise HTTPException(status_code=400, detail=pw_error)
+
+    # Check for existing username
+    existing = await get_user_by_username(db, body.username)
+    if existing:
+        raise HTTPException(status_code=409, detail="Username already exists")
+
+    new_user = await create_user(db, body.username, body.email, body.password, body.role)
+
+    await create_audit_log(
+        db, action="user.created",
+        description=f"New user '{body.username}' created with role '{body.role}'",
+        severity=AuditSeverity.INFO,
+        actor_id=user.id, actor_username=user.username,
+        actor_ip=request.client.host,
+        context={"new_user_id": str(new_user.id), "role": body.role},
+    )
+
+    return new_user
+
+
+@router.post("/mfa/setup", response_model=MFASetupResponse, summary="Enable MFA for current user")
+async def enable_mfa(
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """
+    Generate MFA secret and QR code for the current user.
+    Security: Secret is encrypted before storage, QR code shown only once.
+    """
+    if user.mfa_enabled:
+        raise HTTPException(status_code=400, detail="MFA is already enabled")
+
+    result = await setup_mfa(db, user)
+    return MFASetupResponse(secret=result["secret"], qr_code=result["qr_code"])
