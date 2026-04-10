@@ -9,6 +9,7 @@ database and Redis initialized on startup, graceful shutdown on termination.
 import sys
 import os
 import logging
+from fastapi import FastAPI, Request
 
 # Add project root to Python path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -161,8 +162,7 @@ templates = Jinja2Templates(directory=os.path.join(_base_dir, "frontend", "templ
 @app.get("/", tags=["Dashboard"])
 async def dashboard(request: Request):
     """Serve the admin dashboard."""
-    return templates.TemplateResponse("dashboard.html", {"request": request})
-
+    return templates.TemplateResponse(request=request, name="dashboard.html", context={"request": request})
 
 @app.get("/health", tags=["System"])
 async def health_check():
