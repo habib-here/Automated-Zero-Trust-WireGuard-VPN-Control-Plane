@@ -75,7 +75,7 @@ async def add_peer_to_wg(
 
     # Build the wg set command
     cmd = [
-        "wg", "set", settings.wg_interface,
+        "sudo", "wg", "set", settings.wg_interface,
         "peer", public_key,
         "allowed-ips", allowed_ips,
     ]
@@ -114,7 +114,7 @@ async def remove_peer_from_wg(public_key: str) -> bool:
         raise ValueError("Invalid WireGuard public key — refusing to execute command")
 
     cmd = [
-        "wg", "set", settings.wg_interface,
+        "sudo", "wg", "set", settings.wg_interface,
         "peer", public_key,
         "remove",
     ]
@@ -139,7 +139,7 @@ async def _save_config() -> None:
     Save the current WireGuard runtime config to the config file.
     Security: Ensures changes persist across service restarts.
     """
-    cmd = ["wg-quick", "save", settings.wg_interface]
+    cmd = ["sudo", "wg-quick", "save", settings.wg_interface]
     returncode, stdout, stderr = await _run_command(cmd)
     if returncode != 0:
         logger.warning(f"Failed to save WireGuard config: {stderr}")
@@ -151,7 +151,7 @@ async def get_wg_status() -> dict:
     Output: dict with interface info and connected peers
     Security: Read-only operation, no modification.
     """
-    cmd = ["wg", "show", settings.wg_interface, "dump"]
+    cmd = ["sudo", "wg", "show", settings.wg_interface, "dump"]
     returncode, stdout, stderr = await _run_command(cmd)
 
     if returncode != 0:
