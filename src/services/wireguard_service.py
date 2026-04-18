@@ -11,7 +11,6 @@ Security features (from A2 NFR6/NFR7):
 
 import asyncio
 import logging
-import shlex
 from typing import Optional
 
 from config.security_config import settings
@@ -43,12 +42,47 @@ async def _run_command(cmd: list[str], timeout: int = 10) -> tuple[int, str, str
             stderr.decode().strip(),
         )
     except asyncio.TimeoutError:
-        process.kill()
+        try:
+            process.kill()
+        except Exception:
+            pass
         logger.error(f"Command timed out: {' '.join(cmd)}")
         raise RuntimeError(f"WireGuard command timed out after {timeout}s")
     except Exception as e:
         logger.error(f"Command execution failed: {str(e)}")
         raise RuntimeError(f"Failed to execute WireGuard command: {str(e)}")
+
+
+async def init_wg_interface() -> None:
+    """
+    Bring up the WireGuard interface on application startup.
+
+    Reads /etc/wireguard/<interface>.conf (mounted from the host) and
+    creates the kernel interface via wg-quick.  Idempotent — does nothing
+    if the interface already exists.
+
+    Security: least-privilege — vpnctl user is granted NOPASSWD only for
+    /usr/bin/wg and /usr/bin/wg-quick (see Dockerfile sudoers).
+    """
+    # Check if the interface already exists (no sudo needed for a read)
+    rc, _, _ = await _run_command(
+        ["ip", "link", "show", "dev", settings.wg_interface], timeout=5
+    )
+    if rc == 0:
+        logger.info(f"WireGuard interface {settings.wg_interface} already up — skipping init")
+        return
+
+    logger.info(f"Bringing up WireGuard interface {settings.wg_interface}...")
+    rc, stdout, stderr = await _run_command(
+        ["sudo", "wg-quick", "up", settings.wg_interface], timeout=15
+    )
+    if rc != 0:
+        logger.error(
+            f"wg-quick up {settings.wg_interface} failed (rc={rc}): {stderr}. "
+            "Peer sync will not work until the interface is available."
+        )
+    else:
+        logger.info(f"WireGuard interface {settings.wg_interface} is up")
 
 
 async def add_peer_to_wg(
@@ -69,11 +103,10 @@ async def add_peer_to_wg(
     if not validate_wireguard_key(public_key):
         raise ValueError("Invalid WireGuard public key — refusing to execute command")
 
-    ip_only = allowed_ips.replace("/32", "").replace("/24", "")
+    ip_only = allowed_ips.split("/")[0]
     if not validate_ip_address(ip_only):
         raise ValueError("Invalid IP address — refusing to execute command")
 
-    # Build the wg set command
     cmd = [
         "sudo", "wg", "set", settings.wg_interface,
         "peer", public_key,
@@ -81,8 +114,6 @@ async def add_peer_to_wg(
     ]
 
     if preshared_key:
-        # Preshared key must be passed via a file descriptor for security
-        # For simplicity, we use a temporary approach here
         cmd.extend(["preshared-key", "/dev/stdin"])
 
     logger.info(f"Adding peer to WireGuard: {public_key[:8]}... -> {allowed_ips}")
@@ -93,9 +124,7 @@ async def add_peer_to_wg(
         logger.error(f"wg set failed: {stderr}")
         raise RuntimeError(f"Failed to add peer to WireGuard: {stderr}")
 
-    # Save the updated configuration to persist across reboots
     await _save_config()
-
     logger.info(f"Peer added successfully: {public_key[:8]}... -> {allowed_ips}")
     return True
 
@@ -127,9 +156,7 @@ async def remove_peer_from_wg(public_key: str) -> bool:
         logger.error(f"wg peer removal failed: {stderr}")
         raise RuntimeError(f"Failed to remove peer from WireGuard: {stderr}")
 
-    # Persist the change
     await _save_config()
-
     logger.info(f"Peer removed successfully: {public_key[:8]}...")
     return True
 
@@ -137,10 +164,11 @@ async def remove_peer_from_wg(public_key: str) -> bool:
 async def _save_config() -> None:
     """
     Save the current WireGuard runtime config to the config file.
-    Security: Ensures changes persist across service restarts.
+    Security: Ensures peer changes persist across service restarts.
+    Note: no-op if wg0.conf has SaveConfig = false.
     """
     cmd = ["sudo", "wg-quick", "save", settings.wg_interface]
-    returncode, stdout, stderr = await _run_command(cmd)
+    returncode, _, stderr = await _run_command(cmd)
     if returncode != 0:
         logger.warning(f"Failed to save WireGuard config: {stderr}")
 
@@ -157,12 +185,11 @@ async def get_wg_status() -> dict:
     if returncode != 0:
         return {"status": "error", "message": stderr}
 
-    lines = stdout.strip().split("\n")
-    if not lines:
+    lines = stdout.strip().split("\n") if stdout else []
+    if not lines or lines == [""]:
         return {"status": "no_data"}
 
-    # First line is the interface info
-    # Subsequent lines are peers
+    # First line is the interface info; subsequent lines are peers
     peers = []
     for line in lines[1:]:
         parts = line.split("\t")

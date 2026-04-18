@@ -28,6 +28,7 @@ from config.security_config import settings
 from src.models.database import init_db, engine
 from src.services.redis_service import init_redis, close_redis
 from src.services.ipam_service import initialize_ip_pool
+from src.services.wireguard_service import init_wg_interface
 from src.models.database import async_session_factory
 from src.middleware.security_headers import SecurityHeadersMiddleware
 
@@ -68,6 +69,9 @@ async def lifespan(app: FastAPI):
     # Initialize Redis
     await init_redis()
     logger.info("Redis connected")
+
+    # Bring up the WireGuard interface (reads /etc/wireguard/wg0.conf)
+    await init_wg_interface()
 
     # Pre-populate IP pool
     async with async_session_factory() as session:
