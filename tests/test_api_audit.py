@@ -180,10 +180,10 @@ class TestAuditLogs:
         assert response.status_code in [401, 403]
 
     async def test_audit_logs_unauthorized(self, client: httpx.AsyncClient):
-        """Audit logs without token returns 403."""
+        """Audit logs without token returns 401."""
         response = await client.get("/api/v1/audit/logs")
 
-        assert response.status_code == 403
+        assert response.status_code == 401
 
 
 class TestAuditChain:
@@ -261,10 +261,10 @@ class TestAuditChain:
         assert response.status_code in [401, 403]
 
     async def test_audit_verify_unauthorized(self, client: httpx.AsyncClient):
-        """Audit verify without token returns 403."""
+        """Audit verify without token returns 401."""
         response = await client.get("/api/v1/audit/verify")
 
-        assert response.status_code == 403
+        assert response.status_code == 401
 
     async def test_audit_logs_immutable(
         self, client: httpx.AsyncClient, admin_headers: Dict[str, str]

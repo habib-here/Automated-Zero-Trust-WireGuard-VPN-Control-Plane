@@ -18,6 +18,7 @@ import os
 import sys
 import subprocess
 import pytest
+import pytest_asyncio
 import httpx
 from uuid import uuid4
 from typing import Dict, Optional, AsyncGenerator
@@ -99,7 +100,7 @@ def check_server_running():
     )
 
 
-@pytest.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """
     Session-scoped async HTTP client.
@@ -109,7 +110,7 @@ async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
         yield ac
 
 
-@pytest.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session")
 async def admin_token(client: httpx.AsyncClient) -> str:
     """
     Get JWT access token for default admin account.
@@ -133,7 +134,7 @@ async def admin_token(client: httpx.AsyncClient) -> str:
     return data["access_token"]
 
 
-@pytest.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session")
 async def admin_headers(admin_token: str) -> Dict[str, str]:
     """
     HTTP headers with admin Bearer token.
@@ -141,7 +142,7 @@ async def admin_headers(admin_token: str) -> Dict[str, str]:
     return {"Authorization": f"Bearer {admin_token}"}
 
 
-@pytest.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session")
 async def viewer_token(client: httpx.AsyncClient, admin_headers: Dict[str, str]) -> str:
     """
     Auto-register a viewer user and return its access token.
@@ -185,7 +186,7 @@ async def viewer_token(client: httpx.AsyncClient, admin_headers: Dict[str, str])
     return data["access_token"]
 
 
-@pytest.fixture(scope="session")
+@pytest_asyncio.fixture(scope="session")
 async def viewer_headers(viewer_token: str) -> Dict[str, str]:
     """
     HTTP headers with viewer Bearer token.
@@ -193,7 +194,7 @@ async def viewer_headers(viewer_token: str) -> Dict[str, str]:
     return {"Authorization": f"Bearer {viewer_token}"}
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def test_peer(
     client: httpx.AsyncClient, admin_headers: Dict[str, str]
 ) -> AsyncGenerator[Dict, None]:
@@ -241,7 +242,7 @@ async def test_peer(
         print(f"Warning: Failed to revoke test peer {peer_id}: {e}")
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def another_test_peer(
     client: httpx.AsyncClient, admin_headers: Dict[str, str]
 ) -> AsyncGenerator[Dict, None]:
@@ -278,7 +279,3 @@ async def another_test_peer(
         pass
 
 
-@pytest.fixture(scope="session", autouse=True)
-def anyio_backend():
-    """Configure asyncio backend for pytest-asyncio."""
-    return "asyncio"

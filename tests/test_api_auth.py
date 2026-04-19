@@ -168,10 +168,10 @@ class TestJWT:
         assert isinstance(data["peers"], list)
 
     async def test_protected_endpoint_without_token(self, client: httpx.AsyncClient):
-        """Protected endpoint without Authorization header returns 403."""
+        """Protected endpoint without Authorization header returns 401."""
         response = await client.get("/api/v1/peers/")
 
-        assert response.status_code == 403
+        assert response.status_code == 401
 
     async def test_protected_endpoint_invalid_bearer(self, client: httpx.AsyncClient):
         """Invalid Bearer token returns 401."""
@@ -305,10 +305,10 @@ class TestLogout:
         assert "revoked" in response.json()["detail"]
 
     async def test_logout_without_token(self, client: httpx.AsyncClient):
-        """Logout without token returns 403."""
+        """Logout without token returns 401."""
         response = await client.post("/api/v1/auth/logout")
 
-        assert response.status_code == 403
+        assert response.status_code == 401
 
 
 class TestRegistration:

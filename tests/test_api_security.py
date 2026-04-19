@@ -387,11 +387,11 @@ class TestRBAC:
 class TestUnauthorizedAccess:
     """Unauthorized access control tests."""
 
-    async def test_missing_token_returns_403(self, client: httpx.AsyncClient):
-        """Protected endpoint without token returns 403."""
+    async def test_missing_token_returns_401(self, client: httpx.AsyncClient):
+        """Protected endpoint without token returns 401."""
         response = await client.get("/api/v1/peers/")
 
-        assert response.status_code == 403
+        assert response.status_code == 401
 
     async def test_invalid_token_returns_401(self, client: httpx.AsyncClient):
         """Protected endpoint with invalid token returns 401."""

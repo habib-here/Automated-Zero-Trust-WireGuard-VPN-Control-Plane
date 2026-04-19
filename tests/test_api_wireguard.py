@@ -167,10 +167,10 @@ class TestWireGuardStatus:
         assert response.status_code in [401, 403]
 
     async def test_wireguard_status_unauthorized(self, client: httpx.AsyncClient):
-        """WireGuard status without token returns 403."""
+        """WireGuard status without token returns 401."""
         response = await client.get("/api/v1/wireguard/status")
 
-        assert response.status_code == 403
+        assert response.status_code == 401
 
     async def test_wireguard_status_listen_port_valid(
         self, client: httpx.AsyncClient, admin_headers: Dict[str, str]

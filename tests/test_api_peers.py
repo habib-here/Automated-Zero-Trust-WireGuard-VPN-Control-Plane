@@ -339,10 +339,10 @@ class TestGetPeer:
     async def test_get_peer_unauthorized(
         self, client: httpx.AsyncClient, test_peer: Dict
     ):
-        """Get peer without token returns 403."""
+        """Get peer without token returns 401."""
         response = await client.get(f"/api/v1/peers/{test_peer['id']}")
 
-        assert response.status_code == 403
+        assert response.status_code == 401
 
     async def test_get_peer_viewer_allowed(
         self, client: httpx.AsyncClient, viewer_headers: Dict[str, str], test_peer: Dict
