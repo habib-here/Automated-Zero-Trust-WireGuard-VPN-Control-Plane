@@ -202,34 +202,41 @@ async function loadPeers() {
         const tbody = document.getElementById('peers-table-body');
 
         if (!data.peers || data.peers.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No peers found</td></tr>';
+            tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state"><i class="bi bi-people"></i><p>No peers yet — add your first peer above.</p></div></td></tr>`;
             return;
         }
 
         tbody.innerHTML = data.peers.map(peer => `
             <tr>
-                <td><strong>${escapeHtml(peer.name)}</strong></td>
-                <td><code>${peer.public_key.substring(0, 12)}...</code></td>
-                <td>${peer.assigned_ip || '—'}</td>
-                <td>${statusBadge(peer.status)}</td>
-                <td>${new Date(peer.created_at).toLocaleDateString()}</td>
                 <td>
+                    <div class="peer-name">
+                        ${escapeHtml(peer.name)}
+                        ${peer.description ? `<small>${escapeHtml(peer.description)}</small>` : ''}
+                    </div>
+                </td>
+                <td><span class="cell-mono">${peer.public_key.substring(0, 16)}…</span></td>
+                <td><span class="cell-ip">${peer.assigned_ip || '—'}</span></td>
+                <td>${statusBadge(peer.status)}</td>
+                <td class="muted">${new Date(peer.created_at).toLocaleDateString()}</td>
+                <td>
+                    <div class="action-group">
                     ${peer.status === 'active' ? `
-                        <button onclick="suspendPeer('${peer.id}')" class="btn btn-warning btn-sm" title="Suspend">
+                        <button onclick="suspendPeer('${peer.id}')" class="btn-icon warn" title="Suspend">
                             <i class="bi bi-pause-fill"></i>
                         </button>
-                        <button onclick="revokePeer('${peer.id}')" class="btn btn-danger btn-sm" title="Revoke">
+                        <button onclick="revokePeer('${peer.id}')" class="btn-icon danger" title="Revoke">
                             <i class="bi bi-x-lg"></i>
                         </button>
                     ` : ''}
                     ${peer.status === 'suspended' ? `
-                        <button onclick="restorePeer('${peer.id}')" class="btn btn-success btn-sm" title="Restore">
+                        <button onclick="restorePeer('${peer.id}')" class="btn-icon success" title="Restore">
                             <i class="bi bi-play-fill"></i>
                         </button>
-                        <button onclick="revokePeer('${peer.id}')" class="btn btn-danger btn-sm" title="Revoke">
+                        <button onclick="revokePeer('${peer.id}')" class="btn-icon danger" title="Revoke">
                             <i class="bi bi-x-lg"></i>
                         </button>
                     ` : ''}
+                    </div>
                 </td>
             </tr>
         `).join('');
@@ -257,13 +264,14 @@ async function loadStats() {
 }
 
 function statusBadge(status) {
-    /** Render a colored badge for peer status. */
-    const colors = {
-        active: 'success', suspended: 'warning', revoked: 'danger',
-        pending_validation: 'info', ip_assigned: 'info',
-        key_rotation_pending: 'secondary', archived: 'dark', rejected: 'danger',
+    /** Render a styled badge for peer status. */
+    const cls = {
+        active: 'badge-active', suspended: 'badge-suspended',
+        revoked: 'badge-revoked', rejected: 'badge-revoked',
+        pending_validation: 'badge-pending', ip_assigned: 'badge-pending',
+        key_rotation_pending: 'badge-info', archived: 'badge-default',
     };
-    return `<span class="badge bg-${colors[status] || 'secondary'}">${status}</span>`;
+    return `<span class="badge ${cls[status] || 'badge-default'}">${status.replace(/_/g,' ')}</span>`;
 }
 
 function showAddPeerModal() {
@@ -343,7 +351,7 @@ async function loadAuditLogs() {
         const tbody = document.getElementById('audit-table-body');
 
         if (!logs || logs.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No audit logs</td></tr>';
+            tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state"><i class="bi bi-journal-text"></i><p>No audit log entries.</p></div></td></tr>`;
             return;
         }
 
@@ -366,41 +374,64 @@ async function verifyAuditChain() {
     /** Verify the integrity of the audit log hash chain. */
     const resultEl = document.getElementById('audit-verify-result');
     resultEl.classList.remove('d-none');
-    resultEl.innerHTML = '<div class="alert alert-info">Verifying audit log integrity...</div>';
+    resultEl.innerHTML = '<div class="verify-banner loading"><i class="bi bi-arrow-repeat"></i> Verifying audit log integrity…</div>';
 
     try {
         const result = await apiCall('/audit/verify');
         if (result.valid) {
             resultEl.innerHTML = `
-                <div class="alert alert-success">
+                <div class="verify-banner ok">
                     <i class="bi bi-check-circle-fill"></i>
-                    Audit log integrity verified — ${result.total_entries} entries, all signatures valid.
+                    Chain intact — ${result.total_entries} entries verified, all HMAC signatures valid.
                 </div>`;
         } else {
             resultEl.innerHTML = `
-                <div class="alert alert-danger">
+                <div class="verify-banner bad">
                     <i class="bi bi-exclamation-triangle-fill"></i>
-                    INTEGRITY VIOLATION DETECTED — ${result.tampered_entries.length} tampered entries found!
+                    INTEGRITY VIOLATION — ${result.tampered_entries.length} tampered entries detected!
                 </div>`;
         }
     } catch (err) {
-        resultEl.innerHTML = `<div class="alert alert-danger">Verification failed: ${err.message}</div>`;
+        resultEl.innerHTML = `<div class="verify-banner bad"><i class="bi bi-exclamation-triangle-fill"></i> Verification failed: ${escapeHtml(err.message)}</div>`;
     }
 }
 
 function severityBadge(severity) {
-    const colors = { info: 'info', warning: 'warning', critical: 'danger', alert: 'danger' };
-    return `<span class="badge bg-${colors[severity] || 'secondary'}">${severity}</span>`;
+    const cls = { info: 'badge-sev-info', warning: 'badge-sev-warning', critical: 'badge-sev-critical', alert: 'badge-sev-alert' };
+    return `<span class="badge ${cls[severity] || 'badge-default'}">${severity}</span>`;
 }
 
 // --- WireGuard Status ---
 async function loadWGStatus() {
-    /** Fetch and display WireGuard interface status. */
+    /** Fetch and display WireGuard interface status as structured cards. */
+    const el = document.getElementById('wg-status-output');
     try {
-        const data = await apiCall('/wireguard/status');
-        document.getElementById('wg-status-output').textContent = JSON.stringify(data, null, 2);
+        const d = await apiCall('/wireguard/status');
+
+        if (d.status === 'error') {
+            el.innerHTML = `<div class="wg-status-error"><i class="bi bi-exclamation-triangle-fill"></i> ${escapeHtml(d.message || 'Interface error')}</div>`;
+            return;
+        }
+
+        const statusCls  = d.status === 'active' ? 'badge-active' : 'badge-pending';
+        const peerRows   = (d.peers || []).map(p => `
+            <div class="wg-peer-row">
+                <div class="kv"><span class="k">Public Key</span><span class="v">${escapeHtml(p.public_key)}</span></div>
+                <div class="kv"><span class="k">Allowed IPs</span><span class="v">${escapeHtml(p.allowed_ips || '—')}</span></div>
+                <div class="kv"><span class="k">Endpoint</span><span class="v">${escapeHtml(p.endpoint || '—')}</span></div>
+                <div class="kv"><span class="k">Last Handshake</span><span class="v">${p.latest_handshake && p.latest_handshake !== '0' ? new Date(parseInt(p.latest_handshake)*1000).toLocaleString() : '—'}</span></div>
+            </div>`).join('');
+
+        el.innerHTML = `
+            <div class="wg-interface-bar">
+                <i class="bi bi-hdd-network-fill" style="color:var(--accent);font-size:1.1rem;"></i>
+                <span class="iface-name">${escapeHtml(d.interface || 'wg0')}</span>
+                <span class="badge ${statusCls} iface-status">${d.status}</span>
+                <span style="margin-left:auto;font-size:.75rem;color:var(--text-muted);">${d.peer_count || 0} peer${d.peer_count !== 1 ? 's' : ''} connected</span>
+            </div>
+            ${peerRows || `<div class="empty-state"><i class="bi bi-person-slash"></i><p>No active peers on this interface.</p></div>`}`;
     } catch (err) {
-        document.getElementById('wg-status-output').textContent = 'Error: ' + err.message;
+        el.innerHTML = `<div class="wg-status-error"><i class="bi bi-exclamation-triangle-fill"></i> ${escapeHtml(err.message)}</div>`;
     }
 }
 
