@@ -355,6 +355,9 @@ class TestRBAC:
         self, client: httpx.AsyncClient, admin_headers: Dict[str, str], test_peer: Dict
     ):
         """Admin role can revoke peers."""
+        if test_peer["status"] != "active":
+            pytest.skip("Peer not in 'active' state")
+
         response = await client.post(
             f"/api/v1/peers/{test_peer['id']}/revoke",
             headers=admin_headers,

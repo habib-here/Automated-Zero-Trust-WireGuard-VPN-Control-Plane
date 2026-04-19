@@ -336,7 +336,7 @@ class TestRegistration:
             headers=admin_headers,
             json={
                 "username": new_user,
-                "email": f"{new_user}@test.local",
+                "email": f"{new_user}@example.com",
                 "password": "SecurePass@12345",
                 "role": "viewer",
             },
@@ -358,7 +358,7 @@ class TestRegistration:
             headers=admin_headers,
             json={
                 "username": new_user,
-                "email": f"{new_user}@test.local",
+                "email": f"{new_user}@example.com",
                 "password": "SecurePass@12345",
                 "role": "admin",
             },
@@ -378,7 +378,7 @@ class TestRegistration:
             headers=viewer_headers,
             json={
                 "username": new_user,
-                "email": f"{new_user}@test.local",
+                "email": f"{new_user}@example.com",
                 "password": "SecurePass@12345",
                 "role": "viewer",
             },
@@ -395,7 +395,7 @@ class TestRegistration:
             headers=admin_headers,
             json={
                 "username": "admin",  # Already exists
-                "email": "other@test.local",
+                "email": "other@example.com",
                 "password": "SecurePass@12345",
                 "role": "viewer",
             },
@@ -413,13 +413,14 @@ class TestRegistration:
             headers=admin_headers,
             json={
                 "username": f"testuser_{uuid4().hex[:8]}",
-                "email": "test@test.local",
+                "email": "test@example.com",
                 "password": "weak",  # Too weak
                 "role": "viewer",
             },
         )
 
-        assert response.status_code == 400
+        # Validation errors often return 422 in FastAPI/Pydantic
+        assert response.status_code == 422
 
     async def test_register_invalid_email(
         self, client: httpx.AsyncClient, admin_headers: Dict[str, str]

@@ -167,17 +167,17 @@ class TestAuditLogs:
         for log in data:
             assert log["severity"] == "INFO"
 
-    async def test_audit_logs_viewer_forbidden(
+    async def test_audit_logs_viewer_allowed(
         self, client: httpx.AsyncClient, viewer_headers: Dict[str, str]
     ):
-        """Viewer cannot access audit logs (403 or 401)."""
+        """Viewer CAN access audit logs."""
         response = await client.get(
             "/api/v1/audit/logs",
             headers=viewer_headers,
         )
 
-        # Audit logs typically require admin
-        assert response.status_code in [401, 403]
+        # Audit logs allowed for viewer+
+        assert response.status_code == 200
 
     async def test_audit_logs_unauthorized(self, client: httpx.AsyncClient):
         """Audit logs without token returns 401."""

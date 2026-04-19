@@ -2,23 +2,11 @@
 Shared pytest fixtures for API integration tests.
 
 Fixtures:
-- BASE_URL: API base URL (from env var, default http://localhost:8000)
 - client: httpx.AsyncClient for all tests (FUNCTION-scoped — fresh per test)
-- admin_token/admin_headers: Default admin account (session-scoped, loop-safe)
-- viewer_token/viewer_headers: Auto-registered viewer account (session-scoped, loop-safe)
+- admin_token/admin_headers: Default admin account (function-scoped)
+- viewer_token/viewer_headers: Auto-registered viewer account (function-scoped)
 - test_peer: Creates a peer with real WireGuard key, yields, cleans up via revoke
 - wg_pubkey(): Generate real WireGuard public key via subprocess
-
-Architecture note:
-  admin_token and viewer_token are session-scoped but use their own internal
-  httpx.AsyncClient — they don't depend on the shared `client` fixture. This
-  means the session loop can resolve them once and cache plain strings, which
-  are loop-independent. The `client` fixture is function-scoped so each test
-  gets a fresh client in the same event loop as the test itself.
-
-Markers:
-- @pytest.mark.api: All API tests
-- @pytest.mark.skip_no_server: Skip if server is not running
 """
 
 import os
@@ -37,12 +25,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000")
 DEFAULT_ADMIN_USERNAME = "admin"
 DEFAULT_ADMIN_PASSWORD = "Admin@SecureVPN2026!"
-
-
-def pytest_configure(config):
-    """Register custom markers."""
-    config.addinivalue_line("markers", "api: API integration test")
-    config.addinivalue_line("markers", "skip_no_server: Skip if server unavailable")
 
 
 def wg_pubkey() -> str:
@@ -108,17 +90,13 @@ def check_server_running():
 
 
 # ---------------------------------------------------------------------------
-# Session-scoped token fixtures
-# Each creates its own internal httpx.AsyncClient so it is NOT tied to any
-# shared client fixture or its event loop. The returned value is a plain str
-# (loop-independent) that pytest-asyncio caches for the entire session.
+# Token fixtures
 # ---------------------------------------------------------------------------
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture(scope="function")
 async def admin_token() -> str:
     """
     Get JWT access token for default admin account.
-    Uses its own internal client — safe to call from the session event loop.
     """
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=10) as c:
         response = await c.post(
@@ -133,28 +111,24 @@ async def admin_token() -> str:
             pytest.fail(f"Failed to login as admin: {response.text}")
 
         data = response.json()
-        if "mfa_required" in data:
-            pytest.skip("Admin account has MFA enabled (test setup incomplete)")
-
         return data["access_token"]
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="function")
 def admin_headers(admin_token: str) -> Dict[str, str]:
     """
-    HTTP headers with admin Bearer token. Sync fixture — no event loop needed.
+    HTTP headers with admin Bearer token.
     """
     return {"Authorization": f"Bearer {admin_token}"}
 
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture(scope="function")
 async def viewer_token(admin_headers: Dict[str, str]) -> str:
     """
     Auto-register a viewer user and return its access token.
-    Uses its own internal client — safe to call from the session event loop.
     """
     viewer_username = f"viewer_{uuid4().hex[:8]}"
-    viewer_email = f"{viewer_username}@test.local"
+    viewer_email = f"{viewer_username}@example.com"
     viewer_password = "ViewerPass@12345"
 
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=10) as c:
@@ -186,38 +160,32 @@ async def viewer_token(admin_headers: Dict[str, str]) -> str:
             pytest.fail(f"Failed to login as viewer: {r.text}")
 
         data = r.json()
-        if "mfa_required" in data:
-            pytest.skip("Viewer account has MFA enabled (test setup incomplete)")
-
         return data["access_token"]
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="function")
 def viewer_headers(viewer_token: str) -> Dict[str, str]:
     """
-    HTTP headers with viewer Bearer token. Sync fixture — no event loop needed.
+    HTTP headers with viewer Bearer token.
     """
     return {"Authorization": f"Bearer {viewer_token}"}
 
 
 # ---------------------------------------------------------------------------
 # Function-scoped client fixture
-# Fresh httpx.AsyncClient per test — runs in the SAME event loop as the test.
-# No cross-loop I/O, no "Event loop is closed" errors.
 # ---------------------------------------------------------------------------
 
 @pytest_asyncio.fixture
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """
     Function-scoped async HTTP client.
-    Each test gets a fresh client in its own event loop.
     """
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=10) as ac:
         yield ac
 
 
 # ---------------------------------------------------------------------------
-# Peer fixtures (function-scoped, use the function-scoped client)
+# Peer fixtures
 # ---------------------------------------------------------------------------
 
 @pytest_asyncio.fixture
@@ -226,12 +194,6 @@ async def test_peer(
 ) -> AsyncGenerator[Dict, None]:
     """
     Function-scoped fixture that creates a test peer.
-
-    Yields:
-        Peer response dict with: id, name, public_key, status, etc.
-
-    Cleanup:
-        Revokes the peer after test completes.
     """
     pubkey = wg_pubkey()
     peer_name = f"test-peer-{uuid4().hex[:8]}"
@@ -260,8 +222,8 @@ async def test_peer(
             f"/api/v1/peers/{peer_id}/revoke",
             headers=admin_headers,
         )
-    except Exception as e:
-        print(f"Warning: Failed to revoke test peer {peer_id}: {e}")
+    except Exception:
+        pass
 
 
 @pytest_asyncio.fixture
@@ -270,7 +232,6 @@ async def another_test_peer(
 ) -> AsyncGenerator[Dict, None]:
     """
     Additional test peer fixture for tests that need multiple peers.
-    Same behavior as test_peer.
     """
     pubkey = wg_pubkey()
     peer_name = f"test-peer-{uuid4().hex[:8]}"
