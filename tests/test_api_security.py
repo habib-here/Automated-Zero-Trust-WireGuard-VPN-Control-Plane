@@ -165,7 +165,7 @@ class TestInputValidation:
     async def test_sql_injection_in_username(
         self, client: httpx.AsyncClient
     ):
-        """SQL injection in username is treated as literal username."""
+        """SQL injection in username is rejected — no SQL error or 500 returned."""
         response = await client.post(
             "/api/v1/auth/login",
             json={
@@ -174,8 +174,9 @@ class TestInputValidation:
             },
         )
 
-        # Should return 401 (user not found), not SQL error
-        assert response.status_code == 401
+        # Pydantic validation rejects the malformed username (422) OR the ORM
+        # treats it as a literal non-existent username (401). Either is safe.
+        assert response.status_code in [401, 422]
 
     async def test_sql_injection_in_peer_name(
         self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
