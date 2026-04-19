@@ -1,272 +1,246 @@
 <!DOCTYPE html>
 <!--
-  Admin Dashboard — Zero-Trust WireGuard VPN Control Plane
+  Zero-Trust WireGuard VPN Control Plane — Admin Dashboard
   Security: JWT tokens stored in JS memory only (never localStorage/cookies).
+  Design: terminal aesthetic, JetBrains Mono, #080b0e base.
 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>WireGuard Control Plane</title>
-  <!-- Bootstrap (layout utilities only — visuals are fully overridden) -->
+  <!-- Bootstrap (modal JS only — all visuals are overridden by dashboard.css) -->
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
-  <!-- Inter font -->
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
   <link href="/static/css/dashboard.css" rel="stylesheet">
 </head>
 <body>
 
-<!-- ══════════════════════════════════════════════════════════════════════
+<!-- ═══════════════════════════════════════════════════════════════
      LOGIN SCREEN
-═══════════════════════════════════════════════════════════════════════════ -->
+═══════════════════════════════════════════════════════════════════ -->
 <div id="login-screen">
   <div class="login-box">
 
-    <div class="login-logo">
-      <div class="shield-icon"><i class="bi bi-shield-lock-fill"></i></div>
-      <h1>WireGuard Control Plane</h1>
-      <p>ZERO-TRUST VPN MANAGEMENT</p>
+    <div class="login-brand">
+      <div class="login-brand-mark">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M8 1.5L2.5 4.5V8c0 3 2.3 5.8 5.5 6.5C11.2 13.8 13.5 11 13.5 8V4.5L8 1.5z" stroke="#4e5760" stroke-width="1.2" fill="none"/>
+          <path d="M5.5 8l1.8 1.8L10.5 6" stroke="#8a939e" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="login-brand-name">WireGuard Control Plane</div>
+      <div class="login-brand-sub">Zero-Trust VPN Management</div>
     </div>
 
     <!-- Step 1: Credentials -->
     <div id="login-step1">
       <div class="field-group">
-        <label class="field-label" for="login-username">Username</label>
+        <label class="field-lbl" for="login-username">Username</label>
         <input type="text" id="login-username" class="field-input"
                placeholder="admin" autocomplete="username">
       </div>
       <div class="field-group">
-        <label class="field-label" for="login-password">Password</label>
+        <label class="field-lbl" for="login-password">Password</label>
         <input type="password" id="login-password" class="field-input"
                placeholder="••••••••••••" autocomplete="current-password">
       </div>
-      <button onclick="handleLogin()" id="login-btn" class="btn-primary">
-        <i class="bi bi-box-arrow-in-right"></i> Sign In
+      <button onclick="handleLogin()" id="login-btn" class="btn btn-full prim">
+        Sign In →
       </button>
     </div>
 
     <!-- Step 2: MFA -->
     <div id="login-step2" class="d-none">
-      <p class="step-hint">Enter the 6-digit code from your authenticator app — <span>TOTP</span></p>
+      <p class="login-step-hint">Enter the 6-digit code from your authenticator — <span>TOTP</span></p>
       <div class="field-group">
-        <label class="field-label" for="mfa-code">Authenticator Code</label>
+        <label class="field-lbl" for="mfa-code">Authenticator Code</label>
         <input type="text" id="mfa-code" class="field-input mono"
                placeholder="000000" maxlength="6" autocomplete="one-time-code">
       </div>
-      <button onclick="handleMFA()" id="mfa-btn" class="btn-primary">
-        <i class="bi bi-shield-check"></i> Verify
+      <button onclick="handleMFA()" id="mfa-btn" class="btn btn-full prim">
+        Verify →
       </button>
     </div>
 
-    <div id="login-error" class="alert-error d-none"></div>
+    <div id="login-error" class="login-err d-none"></div>
   </div>
 </div>
 
 
-<!-- ══════════════════════════════════════════════════════════════════════
-     DASHBOARD
-═══════════════════════════════════════════════════════════════════════════ -->
-<div id="dashboard-screen" class="d-none">
+<!-- ═══════════════════════════════════════════════════════════════
+     DASHBOARD SHELL
+═══════════════════════════════════════════════════════════════════ -->
+<div id="dashboard-screen" class="shell d-none">
 
-  <!-- Navbar -->
-  <nav class="top-nav">
-    <div class="nav-brand">
-      <div class="dot"><i class="bi bi-shield-lock-fill"></i></div>
-      WireGuard Control Plane
-    </div>
-    <div class="nav-right">
-      <div class="user-chip">
-        <i class="bi bi-person-circle"></i>
-        <strong id="current-user">—</strong>
-      </div>
-      <button onclick="logout()" class="btn-ghost danger">
-        <i class="bi bi-box-arrow-right"></i> Logout
-      </button>
-    </div>
-  </nav>
+  <!-- ── Sidebar ──────────────────────────────────────────────── -->
+  <aside class="sb">
 
-  <div class="main-content">
-
-    <!-- Stat Cards -->
-    <div class="stats-grid" id="stats-row">
-      <div class="stat-card">
-        <div class="stat-icon green"><i class="bi bi-activity"></i></div>
-        <div class="stat-body">
-          <div class="stat-label">Active Peers</div>
-          <div class="stat-value" id="stat-active">—</div>
-        </div>
+    <!-- Brand mark -->
+    <div class="sb-brand">
+      <div class="sb-brand-mark">
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="none">
+          <path d="M8 1.5L2.5 4.5V8c0 3 2.3 5.8 5.5 6.5C11.2 13.8 13.5 11 13.5 8V4.5L8 1.5z"
+                stroke="#4e5760" stroke-width="1.4" fill="none"/>
+        </svg>
       </div>
-      <div class="stat-card">
-        <div class="stat-icon cyan"><i class="bi bi-people-fill"></i></div>
-        <div class="stat-body">
-          <div class="stat-label">Total Peers</div>
-          <div class="stat-value" id="stat-total">—</div>
-        </div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-icon amber"><i class="bi bi-hdd-network-fill"></i></div>
-        <div class="stat-body">
-          <div class="stat-label">Available IPs</div>
-          <div class="stat-value" id="stat-ips">—</div>
-        </div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-icon purple"><i class="bi bi-journal-check"></i></div>
-        <div class="stat-body">
-          <div class="stat-label">Audit Chain</div>
-          <div class="stat-value" id="stat-audit">—</div>
-        </div>
+      <div>
+        <div class="sb-brand-name">WG Control Plane</div>
+        <div class="sb-brand-sub">Zero-Trust</div>
       </div>
     </div>
 
-    <!-- Main Panel -->
-    <div class="panel">
-
-      <!-- Tab bar -->
-      <div class="panel-tabs">
-        <button class="tab-btn active" data-tab="peers" onclick="switchTab('peers')">
-          <i class="bi bi-people"></i> Peers
-        </button>
-        <button class="tab-btn" data-tab="audit" onclick="switchTab('audit')">
-          <i class="bi bi-journal-text"></i> Audit Logs
-        </button>
-        <button class="tab-btn" data-tab="wgstatus" onclick="switchTab('wgstatus')">
-          <i class="bi bi-hdd-network"></i> WireGuard
-        </button>
+    <!-- Interface context -->
+    <div class="sb-ctx">
+      <div class="sb-ctx-inner">
+        <span class="dot" style="width:6px;height:6px;background:var(--ok)"></span>
+        <span style="font-size:10px;color:var(--t1);flex:1">wg0</span>
+        <span style="font-size:9px;color:var(--t2)" id="sb-iface-status">—</span>
       </div>
+    </div>
 
-      <!-- ── Peers Tab ─────────────────────────────────────────────────── -->
-      <div id="tab-peers">
-        <div class="panel-header">
-          <span class="panel-title">VPN Peers</span>
-          <button onclick="showAddPeerModal()" class="btn-ghost">
-            <i class="bi bi-plus-lg"></i> Add Peer
-          </button>
-        </div>
-        <div style="overflow-x:auto;">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Peer</th>
-                <th>Public Key</th>
-                <th>Assigned IP</th>
-                <th>Status</th>
-                <th>Created</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody id="peers-table-body">
-              <tr>
-                <td colspan="6">
-                  <div class="empty-state">
-                    <i class="bi bi-arrow-repeat"></i>
-                    <p>Loading peers…</p>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+    <!-- Nav links -->
+    <nav class="sb-nav">
+      <div class="sb-section">Navigation</div>
+      <div class="sb-item on" data-page="overview" onclick="navigate('overview')">
+        <span>Overview</span>
+        <span class="ct" id="sb-ct-overview"></span>
       </div>
-
-      <!-- ── Audit Logs Tab ────────────────────────────────────────────── -->
-      <div id="tab-audit" class="d-none">
-        <div class="panel-header">
-          <span class="panel-title">Audit Log</span>
-          <button onclick="verifyAuditChain()" class="btn-ghost">
-            <i class="bi bi-shield-check"></i> Verify Chain
-          </button>
-        </div>
-        <div class="panel-body" style="padding-bottom:0;">
-          <div id="audit-verify-result" class="d-none"></div>
-        </div>
-        <div style="overflow-x:auto;">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Action</th>
-                <th>Severity</th>
-                <th>Description</th>
-                <th>Actor</th>
-                <th>Timestamp</th>
-              </tr>
-            </thead>
-            <tbody id="audit-table-body">
-              <tr>
-                <td colspan="6">
-                  <div class="empty-state">
-                    <i class="bi bi-arrow-repeat"></i>
-                    <p>Loading logs…</p>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+      <div class="sb-item" data-page="peers" onclick="navigate('peers')">
+        <span>Peers</span>
+        <span class="ct" id="sb-ct-peers">—</span>
       </div>
-
-      <!-- ── WireGuard Status Tab ──────────────────────────────────────── -->
-      <div id="tab-wgstatus" class="d-none">
-        <div class="panel-header">
-          <span class="panel-title">Interface Status</span>
-          <button onclick="loadWGStatus()" class="btn-ghost">
-            <i class="bi bi-arrow-clockwise"></i> Refresh
-          </button>
-        </div>
-        <div class="panel-body">
-          <div id="wg-status-output">
-            <div class="empty-state">
-              <i class="bi bi-arrow-repeat"></i>
-              <p>Loading…</p>
-            </div>
-          </div>
-        </div>
+      <div class="sb-item" data-page="wireguard" onclick="navigate('wireguard')">
+        <span>WireGuard</span>
+        <span class="ct" id="sb-ct-wg">—</span>
       </div>
+      <div class="sb-item" data-page="audit" onclick="navigate('audit')">
+        <span>Audit Logs</span>
+        <span class="ct" id="sb-ct-audit">—</span>
+      </div>
+    </nav>
 
-    </div><!-- /panel -->
-  </div><!-- /main-content -->
-</div><!-- /dashboard-screen -->
+    <!-- Footer: health + user -->
+    <div class="sb-foot">
+      <div class="health-row">
+        <div class="lbl">
+          <span class="dot" style="width:5px;height:5px;background:var(--ok)"></span>
+          <span>API</span>
+        </div>
+        <span style="color:var(--ok)">online</span>
+      </div>
+      <div class="health-row" style="margin-top:4px">
+        <div class="lbl">
+          <span class="dot" style="width:5px;height:5px" id="wg-health-dot"></span>
+          <span>WireGuard</span>
+        </div>
+        <span id="wg-health-txt" style="color:var(--t2)">—</span>
+      </div>
+      <div style="margin-top:12px;padding-top:8px;border-top:1px solid var(--b);display:flex;align-items:center;justify-content:space-between">
+        <span style="font-size:10px;color:var(--t2)" id="sb-user">—</span>
+        <button onclick="logout()" class="btn" style="padding:2px 7px;font-size:9px;letter-spacing:.06em">logout</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ── Main column ──────────────────────────────────────────── -->
+  <div class="col">
+
+    <!-- Topbar -->
+    <div class="tb">
+      <span class="tb-path">vpn / <span class="cur" id="tb-cur-page">overview</span></span>
+      <div class="tb-search">
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+          <circle cx="7" cy="7" r="4.5" stroke="#2e363f" stroke-width="1.5"/>
+          <path d="M11 11l3 3" stroke="#2e363f" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+        <input type="text" id="tb-search" placeholder="search peers…"
+               oninput="onGlobalSearch(this.value)">
+      </div>
+      <div class="tb-gap"></div>
+      <div class="tb-pill">
+        <div class="tb-av" id="tb-av">A</div>
+        <span style="font-size:10px;color:var(--t1)" id="tb-username">—</span>
+        <span class="role vi" id="tb-role">viewer</span>
+      </div>
+    </div>
+
+    <!-- Page content — rendered by JS router -->
+    <div class="main" id="page-content">
+      <div class="empty-cell">Loading…</div>
+    </div>
+
+  </div><!-- /col -->
+</div><!-- /shell -->
 
 
-<!-- ══════════════════════════════════════════════════════════════════════
+<!-- ═══════════════════════════════════════════════════════════════
+     PEER DRAWER (slide-in panel)
+═══════════════════════════════════════════════════════════════════ -->
+<div id="drawer-mask" class="drawer-mask d-none" onclick="closeDrawer()"></div>
+
+<div id="peer-drawer" class="drawer d-none">
+  <div class="drawer-h">
+    <div>
+      <div style="font-size:12px;font-weight:600;color:var(--t0)" id="drawer-peer-name">—</div>
+      <div style="font-size:10px;color:var(--t2);margin-top:2px;font-family:var(--mono)" id="drawer-peer-id">—</div>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px">
+      <div id="drawer-status-wrap"></div>
+      <button class="btn" onclick="closeDrawer()" style="padding:3px 8px">✕</button>
+    </div>
+  </div>
+  <div class="drawer-body" id="drawer-body">
+    <!-- Populated by openDrawer() -->
+  </div>
+  <div class="drawer-f" id="drawer-footer">
+    <!-- Action buttons populated by openDrawer() -->
+  </div>
+</div>
+
+
+<!-- ═══════════════════════════════════════════════════════════════
      ADD PEER MODAL
-═══════════════════════════════════════════════════════════════════════════ -->
+═══════════════════════════════════════════════════════════════════ -->
 <div class="modal fade" id="addPeerModal" tabindex="-1">
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">
       <div class="modal-header">
-        <h5 class="modal-title"><i class="bi bi-plus-circle" style="color:var(--accent);margin-right:.5rem;"></i>Add New Peer</h5>
+        <h5 class="modal-title">Add New Peer</h5>
         <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">
         <div class="field-group">
-          <label class="field-label" for="peer-name">Peer Name</label>
+          <label class="field-lbl" for="peer-name">Peer Name</label>
           <input type="text" id="peer-name" class="field-input"
                  placeholder="e.g. laptop-alice">
         </div>
         <div class="field-group">
-          <label class="field-label" for="peer-pubkey">WireGuard Public Key</label>
-          <input type="text" id="peer-pubkey" class="field-input"
-                 placeholder="Base64 public key (44 chars)" style="font-family:var(--font-mono);font-size:.8rem;">
+          <label class="field-lbl" for="peer-pubkey">WireGuard Public Key</label>
+          <input type="text" id="peer-pubkey" class="field-input mono"
+                 placeholder="Base64 public key — 44 characters"
+                 style="font-size:.8rem;letter-spacing:.02em">
         </div>
         <div class="field-group">
-          <label class="field-label" for="peer-description">Description <span style="color:var(--text-dim)">(optional)</span></label>
+          <label class="field-lbl" for="peer-description">
+            Description
+            <span style="color:var(--t2);font-size:9px;text-transform:none;letter-spacing:0">(optional)</span>
+          </label>
           <textarea id="peer-description" class="field-input"
-                    rows="2" placeholder="Optional description"></textarea>
+                    rows="2" placeholder="Device description…"></textarea>
         </div>
-        <div id="add-peer-error" class="alert-error d-none"></div>
+        <div id="add-peer-error" class="modal-err d-none"></div>
       </div>
       <div class="modal-footer">
-        <button type="button" class="modal-cancel" data-bs-dismiss="modal">Cancel</button>
-        <button type="button" onclick="addPeer()" class="modal-submit">
-          <i class="bi bi-plus-lg"></i> Create Peer
+        <button type="button" class="btn" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" onclick="addPeer()" class="btn prim">
+          Create Peer →
         </button>
       </div>
     </div>
   </div>
 </div>
+
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script src="/static/js/dashboard.js"></script>
