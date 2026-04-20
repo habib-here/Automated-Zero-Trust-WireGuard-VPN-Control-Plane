@@ -395,7 +395,7 @@ let _peersData   = [];
 async function renderPeers(filter) {
   _peersFilter = filter;
 
-  let endpoint = '/peers/?limit=200';
+  let endpoint = '/peers/?limit=100';
   if (filter !== 'all') endpoint += `&status_filter=${encodeURIComponent(filter)}`;
 
   let peers = [];

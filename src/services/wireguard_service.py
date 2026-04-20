@@ -30,6 +30,7 @@ async def _run_command(cmd: list[str], timeout: int = 10) -> tuple[int, str, str
     try:
         process = await asyncio.create_subprocess_exec(
             *cmd,
+            stdin=asyncio.subprocess.DEVNULL,   # prevent sudo blocking on tty input
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
