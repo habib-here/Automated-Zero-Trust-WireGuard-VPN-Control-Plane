@@ -9,7 +9,6 @@ database and Redis initialized on startup, graceful shutdown on termination.
 import sys
 import os
 import logging
-from fastapi import FastAPI, Request
 
 # Add project root to Python path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
