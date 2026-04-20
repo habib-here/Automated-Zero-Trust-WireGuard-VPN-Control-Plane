@@ -78,6 +78,21 @@ async def lifespan(app: FastAPI):
         ip_count = await initialize_ip_pool(session)
         logger.info(f"IP pool ready: {ip_count} addresses available")
 
+    # Data integrity fix: clear assigned_ip for revoked/archived peers.
+    # Revoked peers release their IP to the pool but the unique column on
+    # peers.assigned_ip must also be NULL so the IP can be reused.
+    async with async_session_factory() as session:
+        from sqlalchemy import text
+        await session.execute(
+            text(
+                "UPDATE peers SET assigned_ip = NULL "
+                "WHERE status::text IN ('REVOKED', 'ARCHIVED') "
+                "AND assigned_ip IS NOT NULL"
+            )
+        )
+        await session.commit()
+        logger.info("Startup integrity check: cleared assigned_ip for revoked/archived peers")
+
     # Create default super_admin if none exists
     async with async_session_factory() as session:
         from src.services.auth_service import get_user_by_username, create_user
@@ -142,8 +157,21 @@ async def global_exception_handler(request: Request, exc: Exception):
     """
     Catch-all error handler — returns generic error message.
     Security: Never exposes stack traces or internal details to clients.
+    In development mode, returns the actual exception for debugging.
     """
-    logger.error(f"Unhandled exception: {str(exc)}", exc_info=True)
+    import traceback
+    tb = traceback.format_exc()
+    logger.error(f"Unhandled exception [{type(exc).__name__}]: {str(exc)}\n{tb}")
+
+    if settings.app_env == "development":
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": "An internal error occurred. Please try again later.",
+                "debug_error": f"{type(exc).__name__}: {str(exc)}",
+                "debug_traceback": tb.splitlines()[-5:],  # last 5 lines of traceback
+            },
+        )
     return JSONResponse(
         status_code=500,
         content={"detail": "An internal error occurred. Please try again later."},

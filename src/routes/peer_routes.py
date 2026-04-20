@@ -65,6 +65,8 @@ async def create_new_peer(
     Register a new VPN peer — validates key, allocates IP, syncs to WireGuard.
     Security: Requires admin role. Public key format validated server-side.
     """
+    import logging as _logging
+    _log = _logging.getLogger(__name__)
     try:
         peer = await create_peer(
             db=db,
@@ -79,6 +81,12 @@ async def create_new_peer(
         return peer
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception as e:
+        _log.error(f"Unexpected error in create_peer: {type(e).__name__}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"[{type(e).__name__}] {str(e)}"
+        )
 
 
 @router.get("/", response_model=PeerListResponse, summary="List all peers")

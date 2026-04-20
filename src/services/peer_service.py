@@ -104,30 +104,35 @@ async def create_peer(
     peer.status = PeerStatus.IP_ASSIGNED
 
     # Step 6: Sync to WireGuard server
+    # Capture error separately so a WG failure never touches the DB session
+    wg_sync_error: Optional[str] = None
     try:
         await add_peer_to_wg(public_key, f"{assigned_ip}/32")
         peer.status = PeerStatus.ACTIVE
     except Exception as e:
-        # Rollback: WG sync failed — don't activate the peer
+        wg_sync_error = str(e)
+        # Peer stays in IP_ASSIGNED state — admin can retry
+
+    # Commit peer + IP allocation (clean session — no audit log mixed in)
+    await db.commit()
+    await db.refresh(peer)
+
+    # Step 7: Post-commit audit logs (best-effort — never block the response)
+    if wg_sync_error:
         try:
             await create_audit_log(
                 db,
                 action="peer.wg_sync_failed",
-                description=f"WireGuard sync failed for peer {name}: {str(e)}",
+                description=f"WireGuard sync failed for peer {name}: {wg_sync_error}",
                 severity=AuditSeverity.WARNING,
                 actor_id=created_by,
                 actor_username=actor_username,
                 actor_ip=actor_ip,
-                context={"peer_name": name, "error": str(e)},
+                context={"peer_name": name, "error": wg_sync_error},
             )
         except Exception:
             pass
-        # Peer stays in IP_ASSIGNED state — admin can retry
 
-    await db.commit()
-    await db.refresh(peer)
-
-    # Step 7: Audit log the creation
     try:
         await create_audit_log(
             db,
@@ -173,33 +178,38 @@ async def revoke_peer(
 
     old_status = peer.status.value
 
-    # Step 1: Remove from WireGuard immediately
+    # Step 1: Remove from WireGuard immediately (capture error, don't touch session)
+    wg_removal_error: Optional[str] = None
     try:
         await remove_peer_from_wg(peer.public_key)
     except Exception as e:
-        try:
-            await create_audit_log(
-                db,
-                action="peer.wg_removal_failed",
-                description=f"Failed to remove peer from WG: {str(e)}",
-                severity=AuditSeverity.ALERT,
-                actor_id=actor_id,
-                actor_username=actor_username,
-                actor_ip=actor_ip,
-                context={"peer_id": str(peer_id), "error": str(e)},
-            )
-        except Exception:
-            pass
+        wg_removal_error = str(e)
 
     # Step 2: Release IP address back to pool
     released_ip = await release_ip(db, peer.id)
 
-    # Step 3: Update peer status
+    # Step 3: Update peer status and commit
     peer.status = PeerStatus.REVOKED
     peer.revoked_at = datetime.now(timezone.utc)
+    peer.assigned_ip = None   # Clear so the recycled IP is free for new peers
     await db.commit()
 
-    # Step 4: Critical audit log
+    # Step 4: Post-commit audit logs (best-effort)
+    if wg_removal_error:
+        try:
+            await create_audit_log(
+                db,
+                action="peer.wg_removal_failed",
+                description=f"Failed to remove peer from WG: {wg_removal_error}",
+                severity=AuditSeverity.ALERT,
+                actor_id=actor_id,
+                actor_username=actor_username,
+                actor_ip=actor_ip,
+                context={"peer_id": str(peer_id), "error": wg_removal_error},
+            )
+        except Exception:
+            pass
+
     try:
         await create_audit_log(
             db,
