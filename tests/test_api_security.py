@@ -468,10 +468,11 @@ class TestJWTAttacks:
 
     async def test_missing_exp_claim_rejected(self, client: httpx.AsyncClient):
         """JWT without exp (expiration) claim is rejected."""
+        # Token with valid header + payload that has no 'exp' — invalid signature
         response = await client.get(
             "/api/v1/peers/",
             headers={
-                "Authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiJ9.signature"
+                "Authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiIsInR5cGUiOiJhY2Nlc3MifQ.invalid_sig",
             },
         )
 

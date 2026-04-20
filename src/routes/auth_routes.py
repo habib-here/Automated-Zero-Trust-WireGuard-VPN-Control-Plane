@@ -69,19 +69,22 @@ async def login(
 
     Security: Generic "Invalid credentials" message prevents username enumeration.
     """
-    client_ip = request.client.host
+    client_ip = request.client.host if request.client else "unknown"
 
     # Fetch user — same generic error for wrong username or password
     user = await get_user_by_username(db, body.username)
 
     if user is None:
-        await create_audit_log(
-            db, action="auth.login_failed",
-            description=f"Login attempt for non-existent user '{body.username}'",
-            severity=AuditSeverity.WARNING,
-            actor_ip=client_ip,
-            context={"username": body.username},
-        )
+        try:
+            await create_audit_log(
+                db, action="auth.login_failed",
+                description=f"Login attempt for non-existent user '{body.username}'",
+                severity=AuditSeverity.WARNING,
+                actor_ip=client_ip,
+                context={"username": body.username},
+            )
+        except Exception:
+            pass  # Audit failure must never block auth response
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
@@ -89,12 +92,15 @@ async def login(
 
     # Check account lockout
     if user.is_locked():
-        await create_audit_log(
-            db, action="auth.login_locked",
-            description=f"Login attempt on locked account '{user.username}'",
-            severity=AuditSeverity.WARNING,
-            actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
-        )
+        try:
+            await create_audit_log(
+                db, action="auth.login_locked",
+                description=f"Login attempt on locked account '{user.username}'",
+                severity=AuditSeverity.WARNING,
+                actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+            )
+        except Exception:
+            pass  # Audit failure must never block auth response
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is temporarily locked. Try again later.",
@@ -103,13 +109,16 @@ async def login(
     # Verify password
     if not verify_password(body.password, user.password_hash):
         await check_and_handle_lockout(db, user, login_success=False)
-        await create_audit_log(
-            db, action="auth.login_failed",
-            description=f"Invalid password for user '{user.username}'",
-            severity=AuditSeverity.WARNING,
-            actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
-            context={"failed_attempts": user.failed_login_attempts},
-        )
+        try:
+            await create_audit_log(
+                db, action="auth.login_failed",
+                description=f"Invalid password for user '{user.username}'",
+                severity=AuditSeverity.WARNING,
+                actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+                context={"failed_attempts": user.failed_login_attempts},
+            )
+        except Exception:
+            pass  # Audit failure must never block auth response
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",

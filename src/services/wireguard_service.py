@@ -26,28 +26,34 @@ async def _run_command(cmd: list[str], timeout: int = 10) -> tuple[int, str, str
     Output: (return_code, stdout, stderr)
     Security: Uses argument list — immune to shell injection attacks.
     """
+    process = None
     try:
         process = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await asyncio.wait_for(
-            process.communicate(),
-            timeout=timeout,
-        )
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(),
+                timeout=timeout,
+            )
+        except (asyncio.TimeoutError, TimeoutError):
+            # Kill the process and drain pipes so nothing hangs
+            try:
+                process.kill()
+                await asyncio.wait_for(process.communicate(), timeout=2)
+            except Exception:
+                pass
+            logger.error(f"Command timed out: {' '.join(cmd)}")
+            raise RuntimeError(f"WireGuard command timed out after {timeout}s")
         return (
             process.returncode,
             stdout.decode().strip(),
             stderr.decode().strip(),
         )
-    except asyncio.TimeoutError:
-        try:
-            process.kill()
-        except Exception:
-            pass
-        logger.error(f"Command timed out: {' '.join(cmd)}")
-        raise RuntimeError(f"WireGuard command timed out after {timeout}s")
+    except RuntimeError:
+        raise
     except Exception as e:
         logger.error(f"Command execution failed: {str(e)}")
         raise RuntimeError(f"Failed to execute WireGuard command: {str(e)}")
@@ -178,18 +184,52 @@ async def get_wg_status() -> dict:
     Get the current WireGuard interface status.
     Output: dict with interface info and connected peers
     Security: Read-only operation, no modification.
+    Always returns a valid dict — never raises. Callers can check status field.
     """
-    cmd = ["sudo", "wg", "show", settings.wg_interface, "dump"]
-    returncode, stdout, stderr = await _run_command(cmd)
+    try:
+        cmd = ["sudo", "wg", "show", settings.wg_interface, "dump"]
+        returncode, stdout, stderr = await _run_command(cmd)
+    except RuntimeError as e:
+        logger.warning(f"WireGuard status unavailable: {e}")
+        return {
+            "status": "error",
+            "message": str(e),
+            "interface": settings.wg_interface,
+            "listen_port": None,
+            "peer_count": 0,
+            "peers": [],
+        }
 
     if returncode != 0:
-        return {"status": "error", "message": stderr}
+        return {
+            "status": "error",
+            "message": stderr or f"wg exited with code {returncode}",
+            "interface": settings.wg_interface,
+            "listen_port": None,
+            "peer_count": 0,
+            "peers": [],
+        }
 
     lines = stdout.strip().split("\n") if stdout else []
     if not lines or lines == [""]:
-        return {"status": "no_data"}
+        return {
+            "status": "inactive",
+            "interface": settings.wg_interface,
+            "listen_port": None,
+            "peer_count": 0,
+            "peers": [],
+        }
 
-    # First line is the interface info; subsequent lines are peers
+    # First line: interface — private_key  public_key  listen_port  fwmark
+    listen_port = None
+    iface_parts = lines[0].split("\t")
+    if len(iface_parts) >= 3:
+        try:
+            listen_port = int(iface_parts[2])
+        except (ValueError, IndexError):
+            pass
+
+    # Subsequent lines: peers — public_key  psk  endpoint  allowed_ips  handshake  rx  tx
     peers = []
     for line in lines[1:]:
         parts = line.split("\t")
@@ -206,6 +246,7 @@ async def get_wg_status() -> dict:
     return {
         "status": "active",
         "interface": settings.wg_interface,
+        "listen_port": listen_port,
         "peer_count": len(peers),
         "peers": peers,
     }

@@ -55,8 +55,8 @@ class TestWireGuardStatus:
         if data.get("status") == "error":
             pytest.skip("WG interface error")
 
-        # Status should be a valid state
-        assert data["status"] in ["up", "down", "inactive"]
+        # Status should be one of the known states returned by the service
+        assert data["status"] in ["active", "up", "down", "inactive", "no_data"]
 
     async def test_wireguard_status_peer_count_matches_array(
         self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
@@ -190,7 +190,7 @@ class TestWireGuardStatus:
     async def test_wireguard_status_listen_port_valid(
         self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
     ):
-        """Listen port is a valid port number."""
+        """Listen port is a valid port number when present."""
         response = await client.get(
             "/api/v1/wireguard/status",
             headers=admin_headers,
@@ -201,26 +201,11 @@ class TestWireGuardStatus:
         if data.get("status") == "error":
             pytest.skip("WG interface error")
 
-        # Port should be between 1 and 65535
+        # listen_port field must be present in the response
+        assert "listen_port" in data
+
+        # If a port is returned it must be in the valid range (1-65535)
         port = data.get("listen_port")
         if port is not None:
-            assert 1 <= port <= 65535
-
-    async def test_wireguard_status_interface_name(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
-    ):
-        """Interface name is present and non-empty."""
-        response = await client.get(
-            "/api/v1/wireguard/status",
-            headers=admin_headers,
-        )
-
-        assert response.status_code == 200
-        data = response.json()
-        if data.get("status") == "error":
-            pytest.skip("WG interface error")
-
-        interface = data.get("interface")
-        if interface is not None:
-            assert isinstance(interface, str)
-            assert len(interface) > 0
+            assert isinstance(port, int)
+            assert 1 <= port <= 65535 

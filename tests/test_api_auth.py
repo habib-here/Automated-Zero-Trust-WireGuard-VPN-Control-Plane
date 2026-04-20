@@ -462,9 +462,10 @@ class TestTokenSecurity:
 
     async def test_missing_sub_claim(self, client: httpx.AsyncClient):
         """JWT without 'sub' claim should be rejected."""
+        # Token with header+payload but no 'sub' field — invalid signature
         response = await client.get(
             "/api/v1/peers/",
-            headers={"Authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.e30"},
+            headers={"Authorization": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0eXBlIjoiYWNjZXNzIn0.invalid_sig"},
         )
 
         assert response.status_code == 401

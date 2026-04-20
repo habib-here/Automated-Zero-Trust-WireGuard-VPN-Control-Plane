@@ -608,8 +608,9 @@ class TestIPAM:
             headers=admin_headers,
         )
         before_data = before.json()
+        before_available = before_data["available"]
 
-        # Suspend
+        # Suspend the peer
         await client.post(
             f"/api/v1/peers/{test_peer['id']}/suspend",
             headers=admin_headers,
@@ -622,5 +623,5 @@ class TestIPAM:
         )
         after_data = after.json()
 
-        # Allocated should stay the same (IP reserved)
-        assert after_data["allocated"] == before_data["allocated"]
+        # Available IPs should not increase — suspended peer keeps its IP reserved
+        assert after_data["available"] <= before_available

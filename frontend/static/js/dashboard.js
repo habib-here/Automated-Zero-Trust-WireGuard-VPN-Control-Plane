@@ -38,7 +38,18 @@ async function api(path, method = 'GET', body = null) {
 
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
-    try { detail = (await res.json()).detail || detail; } catch {}
+    try {
+      const body = await res.json();
+      const d = body.detail;
+      if (typeof d === 'string') {
+        detail = d;
+      } else if (Array.isArray(d)) {
+        // FastAPI validation errors: detail is [{loc, msg, type}, ...]
+        detail = d.map(item => item.msg || JSON.stringify(item)).join('; ');
+      } else if (d != null) {
+        detail = JSON.stringify(d);
+      }
+    } catch {}
     throw new Error(detail);
   }
 
