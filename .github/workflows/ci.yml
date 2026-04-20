@@ -36,11 +36,11 @@ jobs:
         run: pip install ruff
 
       - name: Run ruff (errors only — no style nits)
-        # E9xx  = syntax / runtime errors
-        # F     = pyflakes (undefined names, unused imports)
-        # W     = warnings
-        # --select keeps CI fast and focused on real bugs
-        run: ruff check . --select E9,F,W --ignore F401 --exclude .venv
+        # E9xx = syntax / runtime errors (E901 SyntaxError, E902 IOError)
+        # F    = pyflakes: undefined names, redefined vars, etc.
+        # W    intentionally excluded — trailing whitespace, missing newlines
+        #      are style nits that must NOT block CI
+        run: ruff check . --select E9,F --ignore F401 --exclude .venv
 
       - name: Python syntax check (ast.parse all files)
         run: |
