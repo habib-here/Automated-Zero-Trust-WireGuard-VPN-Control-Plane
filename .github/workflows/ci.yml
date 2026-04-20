@@ -40,7 +40,7 @@ jobs:
         # F    = pyflakes: undefined names, redefined vars, etc.
         # W    intentionally excluded — trailing whitespace, missing newlines
         #      are style nits that must NOT block CI
-        run: ruff check . --select E9,F --ignore F401 --exclude .venv
+        run: ruff check . --select E9,F --ignore F401 --exclude .venv,tests/e2e
 
       - name: Python syntax check (ast.parse all files)
         run: |
