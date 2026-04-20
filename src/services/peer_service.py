@@ -109,37 +109,43 @@ async def create_peer(
         peer.status = PeerStatus.ACTIVE
     except Exception as e:
         # Rollback: WG sync failed — don't activate the peer
-        await create_audit_log(
-            db,
-            action="peer.wg_sync_failed",
-            description=f"WireGuard sync failed for peer {name}: {str(e)}",
-            severity=AuditSeverity.WARNING,
-            actor_id=created_by,
-            actor_username=actor_username,
-            actor_ip=actor_ip,
-            context={"peer_name": name, "error": str(e)},
-        )
+        try:
+            await create_audit_log(
+                db,
+                action="peer.wg_sync_failed",
+                description=f"WireGuard sync failed for peer {name}: {str(e)}",
+                severity=AuditSeverity.WARNING,
+                actor_id=created_by,
+                actor_username=actor_username,
+                actor_ip=actor_ip,
+                context={"peer_name": name, "error": str(e)},
+            )
+        except Exception:
+            pass
         # Peer stays in IP_ASSIGNED state — admin can retry
 
     await db.commit()
     await db.refresh(peer)
 
     # Step 7: Audit log the creation
-    await create_audit_log(
-        db,
-        action="peer.created",
-        description=f"Peer '{name}' created and assigned IP {peer.assigned_ip}",
-        severity=AuditSeverity.INFO,
-        actor_id=created_by,
-        actor_username=actor_username,
-        actor_ip=actor_ip,
-        context={
-            "peer_id": str(peer.id),
-            "peer_name": name,
-            "assigned_ip": peer.assigned_ip,
-            "status": peer.status.value,
-        },
-    )
+    try:
+        await create_audit_log(
+            db,
+            action="peer.created",
+            description=f"Peer '{name}' created and assigned IP {peer.assigned_ip}",
+            severity=AuditSeverity.INFO,
+            actor_id=created_by,
+            actor_username=actor_username,
+            actor_ip=actor_ip,
+            context={
+                "peer_id": str(peer.id),
+                "peer_name": name,
+                "assigned_ip": peer.assigned_ip,
+                "status": peer.status.value,
+            },
+        )
+    except Exception:
+        pass
 
     return peer
 
@@ -171,16 +177,19 @@ async def revoke_peer(
     try:
         await remove_peer_from_wg(peer.public_key)
     except Exception as e:
-        await create_audit_log(
-            db,
-            action="peer.wg_removal_failed",
-            description=f"Failed to remove peer from WG: {str(e)}",
-            severity=AuditSeverity.ALERT,
-            actor_id=actor_id,
-            actor_username=actor_username,
-            actor_ip=actor_ip,
-            context={"peer_id": str(peer_id), "error": str(e)},
-        )
+        try:
+            await create_audit_log(
+                db,
+                action="peer.wg_removal_failed",
+                description=f"Failed to remove peer from WG: {str(e)}",
+                severity=AuditSeverity.ALERT,
+                actor_id=actor_id,
+                actor_username=actor_username,
+                actor_ip=actor_ip,
+                context={"peer_id": str(peer_id), "error": str(e)},
+            )
+        except Exception:
+            pass
 
     # Step 2: Release IP address back to pool
     released_ip = await release_ip(db, peer.id)
@@ -191,21 +200,24 @@ async def revoke_peer(
     await db.commit()
 
     # Step 4: Critical audit log
-    await create_audit_log(
-        db,
-        action="peer.revoked",
-        description=f"Peer '{peer.name}' access revoked immediately",
-        severity=AuditSeverity.CRITICAL,
-        actor_id=actor_id,
-        actor_username=actor_username,
-        actor_ip=actor_ip,
-        context={
-            "peer_id": str(peer.id),
-            "peer_name": peer.name,
-            "old_status": old_status,
-            "released_ip": released_ip,
-        },
-    )
+    try:
+        await create_audit_log(
+            db,
+            action="peer.revoked",
+            description=f"Peer '{peer.name}' access revoked immediately",
+            severity=AuditSeverity.CRITICAL,
+            actor_id=actor_id,
+            actor_username=actor_username,
+            actor_ip=actor_ip,
+            context={
+                "peer_id": str(peer.id),
+                "peer_name": peer.name,
+                "old_status": old_status,
+                "released_ip": released_ip,
+            },
+        )
+    except Exception:
+        pass
 
     return peer
 
@@ -240,16 +252,19 @@ async def suspend_peer(
     peer.status = PeerStatus.SUSPENDED
     await db.commit()
 
-    await create_audit_log(
-        db,
-        action="peer.suspended",
-        description=f"Peer '{peer.name}' suspended — IP reserved",
-        severity=AuditSeverity.WARNING,
-        actor_id=actor_id,
-        actor_username=actor_username,
-        actor_ip=actor_ip,
-        context={"peer_id": str(peer.id), "reserved_ip": peer.assigned_ip},
-    )
+    try:
+        await create_audit_log(
+            db,
+            action="peer.suspended",
+            description=f"Peer '{peer.name}' suspended — IP reserved",
+            severity=AuditSeverity.WARNING,
+            actor_id=actor_id,
+            actor_username=actor_username,
+            actor_ip=actor_ip,
+            context={"peer_id": str(peer.id), "reserved_ip": peer.assigned_ip},
+        )
+    except Exception:
+        pass
 
     return peer
 
@@ -286,16 +301,19 @@ async def restore_peer(
     peer.status = PeerStatus.ACTIVE
     await db.commit()
 
-    await create_audit_log(
-        db,
-        action="peer.restored",
-        description=f"Peer '{peer.name}' restored from suspension",
-        severity=AuditSeverity.INFO,
-        actor_id=actor_id,
-        actor_username=actor_username,
-        actor_ip=actor_ip,
-        context={"peer_id": str(peer.id), "assigned_ip": peer.assigned_ip},
-    )
+    try:
+        await create_audit_log(
+            db,
+            action="peer.restored",
+            description=f"Peer '{peer.name}' restored from suspension",
+            severity=AuditSeverity.INFO,
+            actor_id=actor_id,
+            actor_username=actor_username,
+            actor_ip=actor_ip,
+            context={"peer_id": str(peer.id), "assigned_ip": peer.assigned_ip},
+        )
+    except Exception:
+        pass
 
     return peer
 

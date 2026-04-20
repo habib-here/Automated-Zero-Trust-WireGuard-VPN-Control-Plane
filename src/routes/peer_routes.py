@@ -73,7 +73,7 @@ async def create_new_peer(
             description=body.description,
             created_by=user.id,
             actor_username=user.username,
-            actor_ip=request.client.host,
+            actor_ip=request.client.host if request.client else "unknown",
             preshared_key=body.preshared_key,
         )
         return peer
@@ -147,7 +147,7 @@ async def revoke_peer_access(
             peer_id=peer_id,
             actor_id=user.id,
             actor_username=user.username,
-            actor_ip=request.client.host,
+            actor_ip=request.client.host if request.client else "unknown",
         )
         return peer
     except ValueError as e:
@@ -171,7 +171,7 @@ async def suspend_peer_access(
             peer_id=peer_id,
             actor_id=user.id,
             actor_username=user.username,
-            actor_ip=request.client.host,
+            actor_ip=request.client.host if request.client else "unknown",
         )
         return peer
     except ValueError as e:
@@ -195,7 +195,7 @@ async def restore_peer_access(
             peer_id=peer_id,
             actor_id=user.id,
             actor_username=user.username,
-            actor_ip=request.client.host,
+            actor_ip=request.client.host if request.client else "unknown",
         )
         return peer
     except ValueError as e:
