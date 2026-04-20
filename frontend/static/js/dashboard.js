@@ -191,6 +191,13 @@ function showDashboard() {
   roleEl.textContent = r === 'super_admin' ? 'super_admin' : r;
   roleEl.className   = 'role ' + (r === 'super_admin' ? 'sa' : r === 'admin' ? 'ad' : 'vi');
 
+  // Show Users nav and Admin section label only for super_admin
+  const isSuper = r === 'super_admin';
+  const usersNav  = document.getElementById('sb-nav-users');
+  const adminSect = document.getElementById('sb-section-admin');
+  if (usersNav)  { usersNav.classList.toggle('d-none', !isSuper); }
+  if (adminSect) { adminSect.style.display = isSuper ? '' : 'none'; }
+
   navigate('overview');
 }
 
@@ -203,6 +210,9 @@ function logout() {
     }).catch(() => {});
   }
   accessToken = refreshToken = mfaToken = currentUser = null;
+  _mfaSetupData = null;
+  _usersData    = [];
+  _usersFilter  = 'all';
 
   document.getElementById('dashboard-screen').classList.add('d-none');
   document.getElementById('login-screen').classList.remove('d-none');
@@ -235,7 +245,9 @@ function navigate(page) {
     case 'overview':  renderOverview();    break;
     case 'peers':     renderPeers('all');  break;
     case 'wireguard': renderWireGuard();   break;
-    case 'audit':     renderAudit('all'); break;
+    case 'audit':     renderAudit('all');  break;
+    case 'users':     renderUsers();       break;
+    case 'settings':  renderSettings();    break;
   }
 }
 
@@ -973,6 +985,368 @@ async function revokePeer(id) {
     currentPage === 'peers' ? renderPeers(_peersFilter) : renderOverview();
   } catch (e) { alert('Failed to revoke: ' + e.message); }
 }
+
+// ── Users page (super_admin only) ────────────────────────────────
+let _usersData   = [];
+let _usersFilter = 'all';
+
+async function renderUsers(filter) {
+  _usersFilter = filter || _usersFilter || 'all';
+
+  let users = [];
+  try {
+    users = await api('/auth/users');
+    _usersData = users || [];
+    document.getElementById('sb-ct-users').textContent = _usersData.length;
+  } catch (e) {
+    document.getElementById('page-content').innerHTML =
+      `<div class="empty-cell" style="color:var(--err)">Failed to load users: ${esc(e.message)}</div>`;
+    return;
+  }
+
+  const roleFilters = ['all', 'super_admin', 'admin', 'viewer'];
+  let visible = _usersFilter === 'all'
+    ? users
+    : users.filter(u => u.role === _usersFilter);
+
+  document.getElementById('page-content').innerHTML = `
+    <div class="anim">
+      <div class="pg-head">
+        <div>
+          <div class="pg-title">Users</div>
+          <div class="pg-sub">Manage administrator accounts and access roles</div>
+        </div>
+        <button class="btn prim" onclick="showAddUserModal()">+ Create User</button>
+      </div>
+
+      <div class="panel">
+        <div class="filter-bar">
+          ${roleFilters.map(f => `
+            <button class="filter-btn ${_usersFilter === f ? 'on' : ''}"
+                    onclick="renderUsers('${f}')">
+              ${f === 'all' ? 'All' : f.replace(/_/g, ' ')}
+            </button>`).join('')}
+          <div style="flex:1"></div>
+          <span style="font-size:10px;color:var(--t2)">
+            ${visible.length} user${visible.length !== 1 ? 's' : ''}
+          </span>
+        </div>
+
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Username</th>
+                <th>Email</th>
+                <th>Role</th>
+                <th>MFA</th>
+                <th>Status</th>
+                <th>Last Login</th>
+                <th>Created</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${visible.length === 0
+                ? `<tr><td colspan="7" class="empty-cell">No users${_usersFilter !== 'all' ? ` with role "${_usersFilter}"` : ''}.</td></tr>`
+                : visible.map(u => `
+                  <tr>
+                    <td style="color:var(--t0);font-weight:500">${esc(u.username)}</td>
+                    <td style="color:var(--t1)">${esc(u.email)}</td>
+                    <td>${roleChip(u.role)}</td>
+                    <td>
+                      <span style="font-size:9px;letter-spacing:.08em;
+                                   color:${u.mfa_enabled ? 'var(--ok)' : 'var(--t2)'}">
+                        ${u.mfa_enabled ? '✓ enabled' : '— off'}
+                      </span>
+                    </td>
+                    <td>
+                      <span style="font-size:9px;letter-spacing:.08em;
+                                   color:${u.is_active ? 'var(--ok)' : 'var(--err)'}">
+                        ${u.is_active ? '● active' : '○ inactive'}
+                      </span>
+                    </td>
+                    <td style="color:var(--t2)">${u.last_login ? fmtShort(u.last_login) : '—'}</td>
+                    <td style="color:var(--t2)">${fmtShort(u.created_at)}</td>
+                  </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+
+        ${visible.length > 0 ? `
+        <div class="tbl-foot">
+          <span>${visible.length} result${visible.length !== 1 ? 's' : ''}</span>
+          <span style="color:var(--t2)">only super_admin can create users</span>
+        </div>` : ''}
+      </div>
+    </div>`;
+}
+
+function roleChip(role) {
+  const cls  = role === 'super_admin' ? 'sa' : role === 'admin' ? 'ad' : 'vi';
+  const lbl  = role === 'super_admin' ? 'super_admin' : role;
+  return `<span class="role ${cls}">${esc(lbl)}</span>`;
+}
+
+function showAddUserModal() {
+  ['user-username', 'user-email', 'user-password'].forEach(id =>
+    document.getElementById(id).value = '');
+  document.getElementById('user-role').value = 'viewer';
+  document.getElementById('add-user-error').classList.add('d-none');
+  new bootstrap.Modal(document.getElementById('addUserModal')).show();
+}
+
+async function addUser() {
+  const username = document.getElementById('user-username').value.trim();
+  const email    = document.getElementById('user-email').value.trim();
+  const password = document.getElementById('user-password').value;
+  const role     = document.getElementById('user-role').value;
+  const errEl    = document.getElementById('add-user-error');
+  errEl.classList.add('d-none');
+
+  if (!username || !email || !password) {
+    errEl.textContent = 'Username, email and password are all required.';
+    errEl.classList.remove('d-none');
+    return;
+  }
+  if (password.length < 12) {
+    errEl.textContent = 'Password must be at least 12 characters.';
+    errEl.classList.remove('d-none');
+    return;
+  }
+
+  const btn = document.querySelector('#addUserModal .btn.prim');
+  if (btn) { btn.disabled = true; btn.textContent = 'Creating…'; }
+
+  try {
+    await api('/auth/register', 'POST', { username, email, password, role });
+    bootstrap.Modal.getInstance(document.getElementById('addUserModal')).hide();
+    renderUsers(_usersFilter);
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.classList.remove('d-none');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Create User →'; }
+  }
+}
+
+
+// ── Settings page (MFA setup) ─────────────────────────────────────
+let _mfaSetupData = null;   // { secret, qr_code } cached after setup call
+
+async function renderSettings() {
+  // Fetch fresh user data to check if MFA is already on
+  // We use currentUser.role but need live mfa_enabled — re-read from token
+  const mfaOn = currentUser?.mfa_enabled ?? false;
+
+  document.getElementById('page-content').innerHTML = `
+    <div class="anim">
+      <div class="pg-head">
+        <div>
+          <div class="pg-title">Settings</div>
+          <div class="pg-sub">Account security — signed in as <span style="color:var(--t1)">${esc(currentUser?.username || '—')}</span></div>
+        </div>
+      </div>
+
+      <!-- MFA Card -->
+      <div class="panel" style="max-width:680px">
+        <div class="panel-h">
+          <span class="panel-title">Multi-Factor Authentication</span>
+          <span id="mfa-status-badge" style="font-size:10px;color:var(--t2)">checking…</span>
+        </div>
+        <div class="panel-body">
+
+          <!-- State A: MFA not yet enabled -->
+          <div id="mfa-setup-idle">
+            <div style="color:var(--t1);font-size:11px;line-height:1.8;margin-bottom:16px">
+              Two-factor authentication adds a second layer of security to your account.
+              After setup, you'll need your authenticator app every time you sign in.
+            </div>
+            <div style="display:flex;gap:10px">
+              <button class="btn prim" id="mfa-enable-btn" onclick="startMFASetup()">
+                Enable MFA →
+              </button>
+            </div>
+          </div>
+
+          <!-- State B: QR code displayed (after API call) -->
+          <div id="mfa-setup-qr" class="d-none">
+            <div style="margin-bottom:14px">
+              <div class="sec-lbl">Step 1 — Scan QR Code</div>
+              <div style="color:var(--t1);font-size:11px;line-height:1.7;margin-bottom:12px">
+                Open <strong style="color:var(--t0)">Google Authenticator</strong>,
+                <strong style="color:var(--t0)">Authy</strong>, or any TOTP app
+                and scan the QR code below.
+              </div>
+              <div style="display:flex;align-items:flex-start;gap:24px;flex-wrap:wrap">
+                <div id="mfa-qr-img-wrap"
+                     style="border:1px solid var(--b);padding:12px;background:#fff;display:inline-block">
+                  <!-- QR code img injected by JS -->
+                </div>
+                <div style="flex:1;min-width:200px">
+                  <div style="margin-bottom:14px">
+                    <div class="sec-lbl">Manual Entry Key</div>
+                    <div style="color:var(--t2);font-size:10px;margin-bottom:6px">
+                      Can't scan? Enter this key manually in your app:
+                    </div>
+                    <div id="mfa-secret-txt"
+                         class="code-block"
+                         style="font-size:12px;letter-spacing:.2em;color:var(--t0);user-select:all;cursor:text">
+                      —
+                    </div>
+                  </div>
+                  <div>
+                    <div class="sec-lbl">Issuer</div>
+                    <div class="code-block" style="font-size:10px;color:var(--t1)">WireGuard-VPN-ControlPlane</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--b)">
+              <div class="sec-lbl">Step 2 — Verify Setup</div>
+              <div style="color:var(--t1);font-size:11px;margin-bottom:10px">
+                MFA is now active. On next login you'll be prompted for a 6-digit TOTP code.
+              </div>
+              <div style="background:rgba(74,222,128,.06);border:1px solid rgba(74,222,128,.2);
+                          padding:10px 12px;font-size:10px;color:var(--ok)">
+                ✓ &nbsp;MFA secret saved. Store your manual entry key somewhere safe —
+                this screen won't show it again.
+              </div>
+            </div>
+
+            <div style="margin-top:14px;display:flex;gap:8px">
+              <button class="btn" onclick="dismissMFASetup()">Done</button>
+            </div>
+          </div>
+
+          <!-- State C: MFA already enabled -->
+          <div id="mfa-already-on" class="d-none">
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px">
+              <span style="color:var(--ok);font-size:20px">✓</span>
+              <span style="color:var(--ok);font-size:12px;font-weight:500">MFA is active on this account</span>
+            </div>
+            <div style="color:var(--t1);font-size:11px;line-height:1.8">
+              Your account is protected with TOTP two-factor authentication.
+              You'll be prompted for a 6-digit code from your authenticator app on every login.
+            </div>
+            <div style="margin-top:14px;padding:10px 12px;background:var(--bg2);border:1px solid var(--b);font-size:10px;color:var(--t2)">
+              To reset MFA, contact a super_admin or re-register your account.
+            </div>
+          </div>
+
+          <div id="mfa-setup-err" class="modal-err d-none" style="margin-top:10px"></div>
+        </div>
+      </div>
+
+      <!-- Session info card -->
+      <div class="panel" style="max-width:680px">
+        <div class="panel-h">
+          <span class="panel-title">Session</span>
+        </div>
+        <div class="panel-body">
+          <div class="kv-grid">
+            <span class="kv-k">Username</span>
+            <span class="kv-v">${esc(currentUser?.username || '—')}</span>
+            <span class="kv-k">Role</span>
+            <span class="kv-v">${roleChip(currentUser?.role || 'viewer')}</span>
+            <span class="kv-k">Token type</span>
+            <span class="kv-v mono" style="color:var(--t1)">JWT Bearer (in-memory only)</span>
+            <span class="kv-k">Storage</span>
+            <span class="kv-v" style="color:var(--ok)">JS memory — never persisted to disk</span>
+          </div>
+          <div style="margin-top:14px;display:flex;gap:8px">
+            <button class="btn dng" onclick="logout()">Sign Out</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  // Determine live MFA state — check the JWT payload for mfa hint, or just
+  // try the setup endpoint and see what the server says
+  refreshMFAState();
+}
+
+function refreshMFAState() {
+  const badge   = document.getElementById('mfa-status-badge');
+  const idle    = document.getElementById('mfa-setup-idle');
+  const qr      = document.getElementById('mfa-setup-qr');
+  const already = document.getElementById('mfa-already-on');
+
+  if (!badge || !idle) return;  // page navigated away
+
+  if (_mfaSetupData) {
+    // QR was generated earlier this session — show it again
+    badge.textContent = 'enabled';
+    badge.style.color = 'var(--ok)';
+    _showMFAQR(_mfaSetupData.secret, _mfaSetupData.qr_code);
+    return;
+  }
+
+  // Default: show idle "Enable MFA" state — no API probe (avoids side effects)
+  badge.textContent = 'not configured';
+  badge.style.color = 'var(--t2)';
+  idle.classList.remove('d-none');
+  qr?.classList.add('d-none');
+  already?.classList.add('d-none');
+}
+
+async function startMFASetup() {
+  const btn   = document.getElementById('mfa-enable-btn');
+  const errEl = document.getElementById('mfa-setup-err');
+  if (btn) { btn.disabled = true; btn.textContent = 'Setting up…'; }
+  if (errEl) errEl.classList.add('d-none');
+
+  try {
+    const d = await api('/auth/mfa/setup', 'POST');
+    _mfaSetupData = d;
+    const badge = document.getElementById('mfa-status-badge');
+    if (badge) { badge.textContent = 'enabled'; badge.style.color = 'var(--ok)'; }
+    _showMFAQR(d.secret, d.qr_code);
+  } catch (e) {
+    // 400 "MFA is already enabled" — switch to already-on state
+    if (e.message && e.message.toLowerCase().includes('already enabled')) {
+      const badge   = document.getElementById('mfa-status-badge');
+      const idle    = document.getElementById('mfa-setup-idle');
+      const already = document.getElementById('mfa-already-on');
+      if (badge)   { badge.textContent = 'enabled'; badge.style.color = 'var(--ok)'; }
+      idle?.classList.add('d-none');
+      already?.classList.remove('d-none');
+    } else {
+      if (errEl) { errEl.textContent = e.message; errEl.classList.remove('d-none'); }
+      if (btn) { btn.disabled = false; btn.textContent = 'Enable MFA →'; }
+    }
+  }
+}
+
+function _showMFAQR(secret, qrBase64) {
+  const idle    = document.getElementById('mfa-setup-idle');
+  const qr      = document.getElementById('mfa-setup-qr');
+  const already = document.getElementById('mfa-already-on');
+  const imgWrap = document.getElementById('mfa-qr-img-wrap');
+  const secTxt  = document.getElementById('mfa-secret-txt');
+
+  if (!qr) return;
+
+  idle?.classList.add('d-none');
+  already?.classList.add('d-none');
+  qr.classList.remove('d-none');
+
+  if (imgWrap) {
+    imgWrap.innerHTML = `<img src="data:image/png;base64,${qrBase64}"
+                              alt="MFA QR Code"
+                              style="display:block;width:180px;height:180px;image-rendering:pixelated">`;
+  }
+  if (secTxt) {
+    // Format secret in groups of 4 for readability
+    secTxt.textContent = secret.match(/.{1,4}/g)?.join(' ') || secret;
+  }
+}
+
+function dismissMFASetup() {
+  _mfaSetupData = null;
+  navigate('settings');   // Re-render settings — will show "already enabled" state
+}
+
 
 // ── Global search ────────────────────────────────────────────────
 function onGlobalSearch(q) {

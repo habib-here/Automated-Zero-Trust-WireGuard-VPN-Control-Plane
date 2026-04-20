@@ -25,6 +25,7 @@ from src.services.auth_service import (
     check_and_handle_lockout,
     setup_mfa,
     create_user,
+    list_users,
 )
 from src.services.redis_service import (
     blacklist_token,
@@ -33,6 +34,8 @@ from src.services.redis_service import (
 )
 from src.services.audit_service import create_audit_log
 from src.middleware.auth_middleware import get_current_user, require_super_admin
+from typing import List
+
 from src.controllers.schemas import (
     LoginRequest,
     MFAVerifyRequest,
@@ -340,3 +343,20 @@ async def enable_mfa(
 
     result = await setup_mfa(db, user)
     return MFASetupResponse(secret=result["secret"], qr_code=result["qr_code"])
+
+
+@router.get(
+    "/users",
+    response_model=List[UserResponse],
+    summary="List all users (super_admin only)",
+)
+async def list_all_users(
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_super_admin),
+):
+    """
+    Return all user accounts. Excludes password hashes and MFA secrets.
+    Security: Restricted to super_admin role — least-privilege access.
+    """
+    users = await list_users(db)
+    return users

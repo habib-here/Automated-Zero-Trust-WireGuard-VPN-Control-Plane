@@ -7,16 +7,27 @@ Security features (from A2 NFR6/NFR7):
 - Config changes are atomic — rollback on failure
 - Communication to WG server is local (same host) or via SSH tunnel
 - Every sync operation is logged for audit compliance
+
+Simulation mode:
+- Set WG_SIMULATE=true in environment (or docker-compose.wsl.yml) to run
+  without a real WireGuard kernel module.  All wg commands are skipped and
+  the service returns plausible stub data so the rest of the control plane
+  (auth, RBAC, peers, IPAM, audit) works normally.
 """
 
 import asyncio
 import logging
+import os
 from typing import Optional
 
 from config.security_config import settings
 from src.utils.validators import validate_wireguard_key, validate_ip_address
 
 logger = logging.getLogger(__name__)
+
+# ── Simulation mode ───────────────────────────────────────────────
+# True when WG_SIMULATE=true is in the environment (set by docker-compose.wsl.yml)
+_SIMULATE: bool = os.environ.get("WG_SIMULATE", "false").lower() in ("true", "1", "yes")
 
 
 async def _run_command(cmd: list[str], timeout: int = 10) -> tuple[int, str, str]:
@@ -71,6 +82,10 @@ async def init_wg_interface() -> None:
     Security: least-privilege — vpnctl user is granted NOPASSWD only for
     /usr/bin/wg and /usr/bin/wg-quick (see Dockerfile sudoers).
     """
+    if _SIMULATE:
+        logger.info("WG_SIMULATE=true — skipping wg-quick up (simulation mode)")
+        return
+
     # Check if the interface already exists (no sudo needed for a read)
     rc, _, _ = await _run_command(
         ["ip", "link", "show", "dev", settings.wg_interface], timeout=5
@@ -114,6 +129,10 @@ async def add_peer_to_wg(
     if not validate_ip_address(ip_only):
         raise ValueError("Invalid IP address — refusing to execute command")
 
+    if _SIMULATE:
+        logger.info(f"[SIMULATE] add_peer_to_wg: {public_key[:8]}... -> {allowed_ips}")
+        return True
+
     cmd = [
         "sudo", "wg", "set", settings.wg_interface,
         "peer", public_key,
@@ -149,6 +168,10 @@ async def remove_peer_from_wg(public_key: str) -> bool:
     if not validate_wireguard_key(public_key):
         raise ValueError("Invalid WireGuard public key — refusing to execute command")
 
+    if _SIMULATE:
+        logger.info(f"[SIMULATE] remove_peer_from_wg: {public_key[:8]}...")
+        return True
+
     cmd = [
         "sudo", "wg", "set", settings.wg_interface,
         "peer", public_key,
@@ -183,10 +206,38 @@ async def _save_config() -> None:
 async def get_wg_status() -> dict:
     """
     Get the current WireGuard interface status.
-    Output: dict with interface info and connected peers
+    Output: dict with interface info and connected peers.
     Security: Read-only operation, no modification.
     Always returns a valid dict — never raises. Callers can check status field.
+
+    wg show <iface> dump line format (tab-separated):
+      Interface line: private_key  public_key  listen_port  fwmark
+      Peer lines:     public_key   psk         endpoint     allowed_ips  latest_handshake  rx  tx  persistent_keepalive
     """
+    # ── Simulation mode ───────────────────────────────────────────
+    if _SIMULATE:
+        # Read the server public key from disk if available — same path as
+        # the real wg0.conf that wireguard-setup.sh writes.
+        sim_pubkey = None
+        try:
+            pubkey_path = settings.wg_config_path.replace("wg0.conf", "publickey")
+            with open(pubkey_path, "r") as f:
+                sim_pubkey = f.read().strip() or None
+        except Exception:
+            pass
+
+        logger.debug("WG_SIMULATE=true — returning simulated status")
+        return {
+            "status": "active",
+            "interface": settings.wg_interface,
+            "public_key": sim_pubkey,
+            "listen_port": 51820,
+            "peer_count": 0,
+            "peers": [],
+            "simulated": True,
+        }
+
+    # ── Real mode ─────────────────────────────────────────────────
     try:
         cmd = ["sudo", "wg", "show", settings.wg_interface, "dump"]
         returncode, stdout, stderr = await _run_command(cmd)
@@ -196,6 +247,7 @@ async def get_wg_status() -> dict:
             "status": "error",
             "message": str(e),
             "interface": settings.wg_interface,
+            "public_key": None,
             "listen_port": None,
             "peer_count": 0,
             "peers": [],
@@ -206,6 +258,7 @@ async def get_wg_status() -> dict:
             "status": "error",
             "message": stderr or f"wg exited with code {returncode}",
             "interface": settings.wg_interface,
+            "public_key": None,
             "listen_port": None,
             "peer_count": 0,
             "peers": [],
@@ -216,6 +269,7 @@ async def get_wg_status() -> dict:
         return {
             "status": "inactive",
             "interface": settings.wg_interface,
+            "public_key": None,
             "listen_port": None,
             "peer_count": 0,
             "peers": [],
@@ -223,30 +277,41 @@ async def get_wg_status() -> dict:
 
     # First line: interface — private_key  public_key  listen_port  fwmark
     listen_port = None
+    public_key  = None
     iface_parts = lines[0].split("\t")
+
+    if len(iface_parts) >= 2:
+        pk = iface_parts[1].strip()
+        # wg shows "(none)" when no private key / public key is set
+        public_key = pk if pk and pk != "(none)" else None
+
     if len(iface_parts) >= 3:
         try:
             listen_port = int(iface_parts[2])
         except (ValueError, IndexError):
             pass
 
-    # Subsequent lines: peers — public_key  psk  endpoint  allowed_ips  handshake  rx  tx
+    # Peer lines: public_key  psk  endpoint  allowed_ips  handshake  rx  tx  keepalive
     peers = []
     for line in lines[1:]:
+        if not line.strip():
+            continue
         parts = line.split("\t")
         if len(parts) >= 4:
             peers.append({
-                "public_key": parts[0][:8] + "...",  # Truncate for security
-                "endpoint": parts[2] if parts[2] != "(none)" else None,
-                "allowed_ips": parts[3],
+                # Full key kept — needed if dashboard needs to cross-reference with DB
+                "public_key": parts[0],
+                "endpoint":   parts[2] if len(parts) > 2 and parts[2] not in ("(none)", "") else None,
+                "allowed_ips": parts[3] if len(parts) > 3 else None,
                 "latest_handshake": parts[4] if len(parts) > 4 else None,
-                "transfer_rx": parts[5] if len(parts) > 5 else None,
-                "transfer_tx": parts[6] if len(parts) > 6 else None,
+                "transfer_rx": int(parts[5]) if len(parts) > 5 and parts[5].isdigit() else None,
+                "transfer_tx": int(parts[6]) if len(parts) > 6 and parts[6].isdigit() else None,
             })
 
     return {
         "status": "active",
         "interface": settings.wg_interface,
+        "public_key": public_key,   # ← was missing — this is why dashboard showed "—"
         "listen_port": listen_port,
         "peer_count": len(peers),
         "peers": peers,

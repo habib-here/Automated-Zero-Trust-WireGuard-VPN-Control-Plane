@@ -165,6 +165,20 @@ async def check_and_handle_lockout(
 
 # --- User Lookup ---
 
+async def list_users(db: AsyncSession, limit: int = 200, offset: int = 0):
+    """
+    List all users ordered by creation date descending.
+    Input: db session, pagination params
+    Output: list of User objects
+    Security: Super-admin only (enforced at route level).
+    """
+    from typing import List as _List
+    result = await db.execute(
+        select(User).order_by(User.created_at.desc()).offset(offset).limit(limit)
+    )
+    return result.scalars().all()
+
+
 async def get_user_by_username(db: AsyncSession, username: str) -> Optional[User]:
     """
     Fetch a user by username.
