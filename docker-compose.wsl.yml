@@ -1,0 +1,63 @@
+# =============================================================================
+# Docker Compose — Simulation mode (WSL2 / CI / no WireGuard kernel module)
+#
+# Identical to docker-compose.yml except:
+#   - WG_SIMULATE=true  → wireguard_service skips all wg/wg-quick calls
+#   - No NET_ADMIN / SYS_MODULE caps needed
+#   - No /etc/wireguard host volume mount
+#   - postgres exposed on 5432 (not 5433) so CI DATABASE_URL works as-is
+# =============================================================================
+
+version: "3.8"
+
+services:
+  # --- PostgreSQL Database ---
+  postgres:
+    image: postgres:16-alpine
+    container_name: wg-postgres-sim
+    environment:
+      POSTGRES_DB: wg_control_plane
+      POSTGRES_USER: vpnadmin
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-CIPassword123!}
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vpnadmin -d wg_control_plane"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # --- Redis Cache ---
+  redis:
+    image: redis:7-alpine
+    container_name: wg-redis-sim
+    ports:
+      - "6379:6379"
+    command: redis-server --maxmemory 128mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # --- VPN Control Plane API (simulation mode) ---
+  api:
+    build: .
+    container_name: wg-control-plane-sim
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - WG_SIMULATE=true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data_sim:
