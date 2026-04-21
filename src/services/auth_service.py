@@ -12,7 +12,7 @@ Security features (from A2 sequence diagrams):
 
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 import pyotp
 import qrcode
 import qrcode.constants
@@ -49,6 +49,7 @@ def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta]
     to_encode.update({
         "exp": expire,
         "iat": datetime.now(timezone.utc),
+        "jti": str(uuid4()),
         "type": "access",
     })
     return jwt.encode(to_encode, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
@@ -68,6 +69,7 @@ def create_refresh_token(data: Dict[str, Any]) -> str:
     to_encode.update({
         "exp": expire,
         "iat": datetime.now(timezone.utc),
+        "jti": str(uuid4()),
         "type": "refresh",
     })
     return jwt.encode(to_encode, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
