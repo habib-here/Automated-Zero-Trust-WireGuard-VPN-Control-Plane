@@ -5,7 +5,7 @@
 #   - WG_SIMULATE=true  → wireguard_service skips all wg/wg-quick calls
 #   - No NET_ADMIN / SYS_MODULE caps needed
 #   - No /etc/wireguard host volume mount
-#   - postgres exposed on 5432 (not 5433) for optional host-side access in CI/WSL2
+#   - postgres exposed on 5432 for optional host-side access in WSL2/local development
 # =============================================================================
 
 version: "3.8"
