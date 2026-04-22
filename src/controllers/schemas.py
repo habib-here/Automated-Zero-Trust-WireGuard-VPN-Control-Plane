@@ -124,6 +124,9 @@ class PeerResponse(BaseModel):
     updated_at: datetime
     revoked_at: Optional[datetime]
     last_handshake: Optional[datetime]
+    # NFR9: key rotation fields — populated only when status = key_rotation_pending
+    previous_public_key: Optional[str] = None
+    key_rotation_deadline: Optional[datetime] = None
 
     class Config:
         from_attributes = True

@@ -431,7 +431,10 @@ async function renderPeers(filter) {
         p.public_key.toLowerCase().includes(sq))
     : peers;
 
-  const statusFilters = ['all', 'active', 'suspended', 'revoked', 'pending_validation', 'ip_assigned'];
+  // Only show stable/meaningful states in the filter bar.
+  // pending_validation and ip_assigned are transient provisioning states
+  // (milliseconds long in normal operation) — no value surfacing them.
+  const statusFilters = ['all', 'active', 'key_rotation_pending', 'suspended', 'revoked'];
 
   document.getElementById('page-content').innerHTML = `
     <div class="anim">
@@ -445,11 +448,15 @@ async function renderPeers(filter) {
 
       <div class="panel">
         <div class="filter-bar">
-          ${statusFilters.map(f => `
-            <button class="filter-btn ${_peersFilter === f ? 'on' : ''}"
-                    onclick="renderPeers('${f}')">
-              ${f === 'all' ? 'All' : f.replace(/_/g, ' ')}
-            </button>`).join('')}
+          ${statusFilters.map(f => {
+            const labels = {
+              all: 'All', active: 'Active',
+              key_rotation_pending: '⟳ Rotating Key',
+              suspended: 'Suspended', revoked: 'Revoked'
+            };
+            return `<button class="filter-btn ${_peersFilter === f ? 'on' : ''}"
+                    onclick="renderPeers('${f}')">${labels[f] || f.replace(/_/g,' ')}</button>`;
+          }).join('')}
           <div style="flex:1"></div>
           <span style="font-size:10px;color:var(--t2)">
             ${visible.length} peer${visible.length !== 1 ? 's' : ''}
@@ -522,6 +529,10 @@ function toggleCtx(e, peerId, status) {
     items.push(`<div class="ctx-sep"></div>`);
     if (status === 'active') {
       items.push(`<button class="ctx-item" onclick="suspendPeer('${peerId}')">Suspend</button>`);
+      items.push(`<button class="ctx-item" onclick="showRotateKeyModal('${peerId}')">⟳ Rotate Key</button>`);
+    }
+    if (status === 'key_rotation_pending') {
+      items.push(`<button class="ctx-item prim" onclick="confirmRotation('${peerId}')">✓ Confirm Rotation</button>`);
     }
     if (status === 'suspended') {
       items.push(`<button class="ctx-item" onclick="restorePeer('${peerId}')">Restore</button>`);
@@ -567,7 +578,29 @@ PersistentKeepalive = 25</div>
       </div>`
     : '';
 
+  // Key rotation banner — shown only when rotation is in progress
+  const rotationBanner = peer.status === 'key_rotation_pending' ? `
+    <div style="background:rgba(255,170,0,0.08);border:1px solid rgba(255,170,0,0.3);
+                border-radius:6px;padding:10px 14px;margin-bottom:8px">
+      <div style="color:#ffaa00;font-size:11px;font-weight:600;margin-bottom:6px">
+        ⟳ Key Rotation In Progress
+      </div>
+      <div style="font-size:10px;color:var(--t1);line-height:1.5">
+        Old key remains active until
+        <span class="mono" style="color:var(--t0)">${peer.key_rotation_deadline ? fmt(peer.key_rotation_deadline) : '—'}</span>.
+        Client should reconnect with the new key, then click
+        <strong>Confirm Rotation</strong> to evict the old key immediately.
+      </div>
+      ${peer.previous_public_key ? `
+      <div style="margin-top:8px">
+        <div style="font-size:9px;color:var(--t2);margin-bottom:2px">Old key (still active):</div>
+        <div class="mono" style="font-size:9px;color:#ffaa00;word-break:break-all">
+          ${esc(peer.previous_public_key)}</div>
+      </div>` : ''}
+    </div>` : '';
+
   document.getElementById('drawer-body').innerHTML = `
+    ${rotationBanner}
     <div>
       <div class="sec-lbl">Peer Details</div>
       <div class="kv-grid">
@@ -589,7 +622,7 @@ PersistentKeepalive = 25</div>
     </div>
 
     <div>
-      <div class="sec-lbl">Public Key</div>
+      <div class="sec-lbl">Active Public Key</div>
       <div class="code-block" style="font-size:9px;word-break:break-all;white-space:pre-wrap;line-height:1.5">
 ${esc(peer.public_key)}</div>
     </div>
@@ -598,13 +631,17 @@ ${esc(peer.public_key)}</div>
 
   // Action buttons based on peer status
   const btns = [];
-  if (peer.status === 'active' || peer.status === 'ip_assigned') {
+  if (peer.status === 'active') {
+    btns.push(`<button class="btn" onclick="showRotateKeyModal('${peer.id}')">⟳ Rotate Key</button>`);
     btns.push(`<button class="btn" onclick="suspendPeer('${peer.id}')">Suspend</button>`);
+  }
+  if (peer.status === 'key_rotation_pending') {
+    btns.push(`<button class="btn prim" onclick="confirmRotation('${peer.id}')">✓ Confirm Rotation</button>`);
   }
   if (peer.status === 'suspended') {
     btns.push(`<button class="btn prim" onclick="restorePeer('${peer.id}')">Restore</button>`);
   }
-  if (peer.status !== 'revoked') {
+  if (peer.status !== 'revoked' && peer.status !== 'archived') {
     btns.push(`<button class="btn dng" onclick="revokePeer('${peer.id}')">Revoke</button>`);
   }
   document.getElementById('drawer-footer').innerHTML =
@@ -984,6 +1021,70 @@ async function revokePeer(id) {
     closeDrawer();
     currentPage === 'peers' ? renderPeers(_peersFilter) : renderOverview();
   } catch (e) { alert('Failed to revoke: ' + e.message); }
+}
+
+// ── NFR9: Key Rotation ────────────────────────────────────────────
+
+let _rotatingPeerId = null;
+
+function showRotateKeyModal(peerId) {
+  _rotatingPeerId = peerId;
+  const peer = _peersData.find(p => p.id === peerId);
+  document.getElementById('rotate-peer-label').textContent =
+    peer ? peer.name : peerId;
+  document.getElementById('rotate-new-key').value = '';
+  document.getElementById('rotate-key-error').textContent = '';
+  document.getElementById('rotateKeyModal').classList.remove('d-none');
+}
+
+function closeRotateKeyModal() {
+  _rotatingPeerId = null;
+  document.getElementById('rotateKeyModal').classList.add('d-none');
+}
+
+async function submitKeyRotation() {
+  const newKey = document.getElementById('rotate-new-key').value.trim();
+  const errEl  = document.getElementById('rotate-key-error');
+  errEl.textContent = '';
+
+  if (!newKey || newKey.length !== 44) {
+    errEl.textContent = 'WireGuard public key must be exactly 44 base64 characters.';
+    return;
+  }
+
+  const btn = document.getElementById('rotate-key-submit-btn');
+  btn.disabled = true;
+  btn.textContent = 'Rotating…';
+
+  try {
+    const result = await api(`/peers/${_rotatingPeerId}/rotate-key`, 'POST',
+      { new_public_key: newKey });
+    closeRotateKeyModal();
+    closeDrawer();
+    currentPage === 'peers' ? renderPeers(_peersFilter) : renderOverview();
+    // Re-open drawer with fresh data so rotation banner appears
+    setTimeout(() => openDrawer(result.peer_id), 200);
+  } catch (e) {
+    errEl.textContent = e.message || 'Key rotation failed.';
+    btn.disabled = false;
+    btn.textContent = 'Initiate Rotation';
+  }
+}
+
+async function confirmRotation(peerId) {
+  const peer = _peersData.find(p => p.id === peerId);
+  const name = peer ? peer.name : 'this peer';
+  if (!confirm(
+    `Confirm key rotation for "${name}"?\n\n` +
+    `The old key will be immediately evicted from WireGuard. ` +
+    `Make sure the client is already connected with the new key.`
+  )) return;
+
+  try {
+    await api(`/peers/${peerId}/confirm-rotation`, 'POST');
+    closeDrawer();
+    currentPage === 'peers' ? renderPeers(_peersFilter) : renderOverview();
+  } catch (e) { alert('Rotation confirmation failed: ' + e.message); }
 }
 
 // ── Users page (super_admin only) ────────────────────────────────
@@ -1380,7 +1481,17 @@ function esc(s) {
 }
 
 function chipHtml(status) {
-  const label = String(status).replace(/_/g, ' ');
+  const labels = {
+    active: 'active',
+    suspended: 'suspended',
+    revoked: 'revoked',
+    archived: 'archived',
+    rejected: 'rejected',
+    key_rotation_pending: '⟳ rotating',
+    pending_validation: 'provisioning',
+    ip_assigned: 'provisioning',
+  };
+  const label = labels[status] || String(status).replace(/_/g, ' ');
   return `<span class="chip ${esc(status)}"><span class="dot"></span>${esc(label)}</span>`;
 }
 
