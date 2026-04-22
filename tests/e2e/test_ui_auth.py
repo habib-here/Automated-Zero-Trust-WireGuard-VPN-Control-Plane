@@ -9,7 +9,11 @@ Tests:
 - User info displays correctly in UI
 """
 
+import os
 import pytest
+
+# Read from env so CI can inject the password without hardcoding it in source
+_ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", _ADMIN_PASSWORD)
 
 
 class TestLoginPage:
@@ -91,7 +95,7 @@ class TestLoginPage:
 
         # Fill form with wrong username
         await page.fill("#login-username", "nonexistent_user")
-        await page.fill("#login-password", "Admin@SecureVPN2026!")
+        await page.fill("#login-password", _ADMIN_PASSWORD)
 
         # Click Sign In
         await page.click("#login-btn")
@@ -127,7 +131,7 @@ class TestLoginPage:
 
         # Fill valid credentials
         await page.fill("#login-username", "admin")
-        await page.fill("#login-password", "Admin@SecureVPN2026!")
+        await page.fill("#login-password", _ADMIN_PASSWORD)
 
         # Click Sign In
         await page.click("#login-btn")
@@ -148,7 +152,7 @@ class TestLoginPage:
         # Fill credentials
         await page.fill("#login-username", "admin")
         password_field = page.locator("#login-password")
-        await password_field.fill("Admin@SecureVPN2026!")
+        await password_field.fill(_ADMIN_PASSWORD)
 
         # Press Enter on password field
         await password_field.press("Enter")
@@ -165,7 +169,7 @@ class TestLoginPage:
 
         # Fill form
         await page.fill("#login-username", "admin")
-        await page.fill("#login-password", "Admin@SecureVPN2026!")
+        await page.fill("#login-password", _ADMIN_PASSWORD)
 
         login_btn = page.locator("#login-btn")
 
@@ -188,7 +192,7 @@ class TestLoginPage:
 
         # Login
         await page.fill("#login-username", "admin")
-        await page.fill("#login-password", "Admin@SecureVPN2026!")
+        await page.fill("#login-password", _ADMIN_PASSWORD)
         await page.click("#login-btn")
 
         # Wait for dashboard
@@ -209,7 +213,7 @@ class TestLoginPage:
 
         # Login
         await page.fill("#login-username", "admin")
-        await page.fill("#login-password", "Admin@SecureVPN2026!")
+        await page.fill("#login-password", _ADMIN_PASSWORD)
         await page.click("#login-btn")
 
         # Wait for dashboard

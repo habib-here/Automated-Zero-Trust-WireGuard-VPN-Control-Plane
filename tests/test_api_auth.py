@@ -10,6 +10,7 @@ Covers:
 - JWT validation (expired, tampered, missing tokens)
 """
 
+import os
 import pytest
 import httpx
 from uuid import uuid4
@@ -17,6 +18,8 @@ from datetime import datetime, timedelta
 from typing import Dict
 
 pytestmark = pytest.mark.api
+
+_ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "Admin@SecureVPN2026!")
 
 
 class TestLogin:
@@ -28,7 +31,7 @@ class TestLogin:
             "/api/v1/auth/login",
             json={
                 "username": "admin",
-                "password": "Admin@SecureVPN2026!",
+                "password": _ADMIN_PASSWORD,
             },
         )
 
@@ -216,7 +219,7 @@ class TestRefresh:
             "/api/v1/auth/login",
             json={
                 "username": "admin",
-                "password": "Admin@SecureVPN2026!",
+                "password": _ADMIN_PASSWORD,
             },
         )
 
@@ -270,7 +273,7 @@ class TestLogout:
         # Login fresh to get a disposable token
         login = await client.post(
             "/api/v1/auth/login",
-            json={"username": "admin", "password": "Admin@SecureVPN2026!"},
+            json={"username": "admin", "password": _ADMIN_PASSWORD},
         )
         assert login.status_code == 200
         fresh_token = login.json()["access_token"]
@@ -294,7 +297,7 @@ class TestLogout:
             "/api/v1/auth/login",
             json={
                 "username": "admin",
-                "password": "Admin@SecureVPN2026!",
+                "password": _ADMIN_PASSWORD,
             },
         )
 

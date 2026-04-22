@@ -18,8 +18,8 @@ from typing import AsyncGenerator
 
 # Environment
 BASE_URL = os.getenv("BASE_URL", "http://localhost:8000")
-DEFAULT_ADMIN_USERNAME = "admin"
-DEFAULT_ADMIN_PASSWORD = "Admin@SecureVPN2026!"
+DEFAULT_ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
+DEFAULT_ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "Admin@SecureVPN2026!")
 
 
 def pytest_configure(config):

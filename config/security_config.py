@@ -55,7 +55,13 @@ class SecuritySettings(BaseSettings):
 
     # --- Rate Limiting ---
     rate_limit_login: str = "5/minute"
+    rate_limit_mfa: str = "10/minute"
+    rate_limit_register: str = "10/minute"
     rate_limit_api: str = "60/minute"
+
+    # --- Default Admin ---
+    # Must be set via ADMIN_PASSWORD env var or .env file. No hardcoded fallback.
+    admin_password: str = Field(..., description="Default admin password — set via ADMIN_PASSWORD env var")
 
     # --- CORS ---
     cors_origins: str = "http://localhost:3000,http://localhost:8000"
