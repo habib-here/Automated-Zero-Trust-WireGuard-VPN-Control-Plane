@@ -50,6 +50,19 @@ class SecuritySettings(BaseSettings):
     wg_subnet: str = "10.10.0.0/24"
     wg_dns: str = "1.1.1.1,1.0.0.1"
 
+    # --- NFR6: SSH Tunnel for remote WireGuard server (split-host deployment) ---
+    # When WG_SSH_HOST is set, all wg commands are executed over SSH instead of
+    # local subprocess. Leave blank for co-located (same-host) deployments.
+    wg_ssh_host: str = ""                          # e.g. "192.168.1.10"
+    wg_ssh_port: int = 22
+    wg_ssh_user: str = "vpnctl"
+    wg_ssh_key_path: str = "/run/secrets/wg_ssh_key"  # mounted via Docker secret
+
+    # --- NFR9: Key rotation grace window ---
+    # How long the old key stays active in WireGuard after rotation is initiated.
+    # Client has this window to reconnect with the new key before old key is evicted.
+    key_rotation_grace_minutes: int = 30
+
     # --- Audit Log ---
     audit_log_hmac_key: str = Field(..., description="HMAC key for tamper-proof log signing")
 

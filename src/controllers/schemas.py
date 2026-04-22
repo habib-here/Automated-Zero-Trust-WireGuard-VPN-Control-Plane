@@ -172,6 +172,38 @@ class IPPoolStatsResponse(BaseModel):
     subnet: str
 
 
+# --- Key Rotation Schemas (NFR9) ---
+
+class KeyRotationRequest(BaseModel):
+    """Initiate key rotation — provide the new public key."""
+    new_public_key: str = Field(..., min_length=44, max_length=44,
+                                description="New WireGuard public key (base64, 44 chars)")
+
+    @field_validator("new_public_key")
+    @classmethod
+    def validate_key_format(cls, v):
+        if not re.match(r'^[A-Za-z0-9+/]{43}=$', v):
+            raise ValueError("Invalid WireGuard public key format")
+        return v
+
+
+class KeyRotationResponse(BaseModel):
+    """Response after initiating key rotation."""
+    peer_id: UUID
+    peer_name: str
+    status: str
+    new_public_key: str
+    previous_public_key: Optional[str]
+    key_rotation_deadline: Optional[datetime] = Field(
+        description="UTC timestamp — old key is evicted after this time"
+    )
+    grace_minutes: int
+    message: str
+
+    class Config:
+        from_attributes = True
+
+
 # --- Generic ---
 
 class MessageResponse(BaseModel):

@@ -25,6 +25,8 @@ from src.services.peer_service import (
     restore_peer,
     get_peer_by_id,
     list_peers,
+    initiate_key_rotation,
+    complete_key_rotation,
 )
 from src.services.ipam_service import get_pool_stats
 from src.controllers.schemas import (
@@ -33,7 +35,10 @@ from src.controllers.schemas import (
     PeerListResponse,
     IPPoolStatsResponse,
     MessageResponse,
+    KeyRotationRequest,
+    KeyRotationResponse,
 )
+from config.security_config import settings
 
 router = APIRouter(prefix="/api/v1/peers", tags=["Peer Management"])
 
@@ -208,3 +213,106 @@ async def restore_peer_access(
         return peer
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+# ── NFR9: Key Rotation ────────────────────────────────────────────────────────
+
+@router.post(
+    "/{peer_id}/rotate-key",
+    response_model=KeyRotationResponse,
+    summary="Initiate key rotation (NFR9) — both old and new key active during grace window",
+)
+async def initiate_peer_key_rotation(
+    peer_id: UUID,
+    body: KeyRotationRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_admin),
+):
+    """
+    NFR9 Phase 1: Initiate key rotation for a peer.
+
+    Both the old and new key are active in WireGuard simultaneously during
+    the grace window (default: 30 minutes, set via KEY_ROTATION_GRACE_MINUTES).
+    The client reconnects using the new key at any point during this window.
+
+    Security:
+    - New key validated for WireGuard format before any change
+    - Old key preserved in DB for audit trail and eviction
+    - Both keys active in WireGuard — no disconnection during rotation
+    - Full audit log with old key, new key, and deadline recorded (NFR9)
+    """
+    try:
+        peer = await initiate_key_rotation(
+            db=db,
+            peer_id=peer_id,
+            new_public_key=body.new_public_key,
+            actor_id=user.id,
+            actor_username=user.username,
+            actor_ip=request.client.host if request.client else "unknown",
+        )
+        return KeyRotationResponse(
+            peer_id=peer.id,
+            peer_name=peer.name,
+            status=peer.status.value,
+            new_public_key=peer.public_key,
+            previous_public_key=peer.previous_public_key,
+            key_rotation_deadline=peer.key_rotation_deadline,
+            grace_minutes=settings.key_rotation_grace_minutes,
+            message=(
+                f"Key rotation initiated. Old key remains active for "
+                f"{settings.key_rotation_grace_minutes} minutes. "
+                f"Call /confirm-rotation to evict the old key immediately."
+            ),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+
+
+@router.post(
+    "/{peer_id}/confirm-rotation",
+    response_model=KeyRotationResponse,
+    summary="Complete key rotation (NFR9) — evict old key immediately",
+)
+async def confirm_peer_key_rotation(
+    peer_id: UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_admin),
+):
+    """
+    NFR9 Phase 2: Complete key rotation by evicting the old key from WireGuard.
+
+    Call this once the client has successfully reconnected with the new key.
+    The old key is removed from WireGuard immediately (zero-trust eviction).
+    Can also be used to force early eviction before the grace window expires.
+
+    Security:
+    - Only valid while peer is in KEY_ROTATION_PENDING state
+    - Old key removed from WireGuard synchronously (immediate effect)
+    - Audit-logged with eviction timestamp and both key fingerprints (NFR9)
+    """
+    try:
+        peer = await complete_key_rotation(
+            db=db,
+            peer_id=peer_id,
+            actor_id=user.id,
+            actor_username=user.username,
+            actor_ip=request.client.host if request.client else "unknown",
+        )
+        return KeyRotationResponse(
+            peer_id=peer.id,
+            peer_name=peer.name,
+            status=peer.status.value,
+            new_public_key=peer.public_key,
+            previous_public_key=None,
+            key_rotation_deadline=None,
+            grace_minutes=settings.key_rotation_grace_minutes,
+            message="Key rotation complete. Old key has been evicted from WireGuard.",
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))

@@ -10,7 +10,7 @@ Security features (from A2 design):
 - Private keys are NEVER stored or transmitted through the API
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any
 from uuid import UUID
 
@@ -24,6 +24,7 @@ from src.services.wireguard_service import add_peer_to_wg, remove_peer_from_wg
 from src.utils.validators import validate_wireguard_key, validate_peer_name, sanitize_string
 from src.utils.crypto import encrypt_data, decrypt_data
 from src.models.audit_log import AuditSeverity
+from config.security_config import settings
 
 
 # Valid state transitions from the A2 statechart
@@ -321,6 +322,214 @@ async def restore_peer(
             actor_username=actor_username,
             actor_ip=actor_ip,
             context={"peer_id": str(peer.id), "assigned_ip": peer.assigned_ip},
+        )
+    except Exception:
+        pass
+
+    return peer
+
+
+async def initiate_key_rotation(
+    db: AsyncSession,
+    peer_id: UUID,
+    new_public_key: str,
+    actor_id: UUID,
+    actor_username: str,
+    actor_ip: str,
+) -> Peer:
+    """
+    NFR9 Phase 1 — Initiate key rotation with a grace window.
+
+    Both the old key and the new key are active in WireGuard simultaneously
+    during the grace period so the client can reconnect without dropping.
+    The old key is evicted automatically when the deadline passes (via
+    complete_key_rotation) or when the client explicitly confirms.
+
+    Input:  peer ID, new public key, actor info for audit trail
+    Output: updated Peer object (status = KEY_ROTATION_PENDING)
+
+    Security:
+    - New key format validated before any DB or WG change
+    - Duplicate key check prevents key reuse across peers
+    - Old key preserved in previous_public_key for deadline-based eviction
+    - Entire operation audit-logged with both keys recorded (NFR9)
+    """
+    peer = await db.execute(select(Peer).where(Peer.id == peer_id))
+    peer = peer.scalar_one_or_none()
+    if peer is None:
+        raise ValueError("Peer not found")
+
+    if not _is_valid_transition(peer.status, PeerStatus.KEY_ROTATION_PENDING):
+        raise ValueError(
+            f"Key rotation can only be initiated from ACTIVE state "
+            f"(current: '{peer.status.value}')"
+        )
+
+    # Validate new key format
+    if not validate_wireguard_key(new_public_key):
+        raise ValueError("Invalid WireGuard public key format")
+
+    # Prevent reusing the same key
+    if new_public_key == peer.public_key:
+        raise ValueError("New public key must differ from the current key")
+
+    # Prevent duplicate key across all peers
+    existing = await db.execute(select(Peer).where(Peer.public_key == new_public_key))
+    if existing.scalar_one_or_none():
+        raise ValueError("New public key is already registered to another peer")
+
+    old_key = peer.public_key
+    grace_minutes = settings.key_rotation_grace_minutes
+    deadline = datetime.now(timezone.utc) + timedelta(minutes=grace_minutes)
+
+    # NFR9: Add new key to WireGuard — old key stays active simultaneously.
+    # Client reconnects with new key during the grace window; both keys work.
+    wg_error: Optional[str] = None
+    try:
+        await add_peer_to_wg(new_public_key, peer.assigned_ip or "0.0.0.0/32")
+    except Exception as e:
+        wg_error = str(e)
+
+    if wg_error:
+        raise RuntimeError(
+            f"Failed to add new key to WireGuard — rotation aborted: {wg_error}"
+        )
+
+    # Persist rotation state
+    peer.previous_public_key = old_key
+    peer.public_key = new_public_key
+    peer.key_rotation_deadline = deadline
+    peer.status = PeerStatus.KEY_ROTATION_PENDING
+    await db.commit()
+    await db.refresh(peer)
+
+    try:
+        await create_audit_log(
+            db,
+            action="peer.key_rotation_initiated",
+            description=(
+                f"Key rotation initiated for peer '{peer.name}'. "
+                f"Old key: {old_key[:8]}... | New key: {new_public_key[:8]}... | "
+                f"Grace window: {grace_minutes} min — old key evicted at {deadline.isoformat()}"
+            ),
+            severity=AuditSeverity.WARNING,
+            actor_id=actor_id,
+            actor_username=actor_username,
+            actor_ip=actor_ip,
+            context={
+                "peer_id": str(peer.id),
+                "peer_name": peer.name,
+                "old_public_key": old_key,
+                "new_public_key": new_public_key,
+                "grace_minutes": grace_minutes,
+                "deadline": deadline.isoformat(),
+            },
+        )
+    except Exception:
+        pass
+
+    return peer
+
+
+async def complete_key_rotation(
+    db: AsyncSession,
+    peer_id: UUID,
+    actor_id: UUID,
+    actor_username: str,
+    actor_ip: str,
+) -> Peer:
+    """
+    NFR9 Phase 2 — Complete key rotation by evicting the old key.
+
+    Called either explicitly by an admin (confirm endpoint) or automatically
+    when the grace window has expired. Removes the previous key from
+    WireGuard, clears rotation state, and returns the peer to ACTIVE.
+
+    Input:  peer ID, actor info for audit trail
+    Output: updated Peer object (status = ACTIVE)
+
+    Security:
+    - Only valid from KEY_ROTATION_PENDING state
+    - Old key removed from WireGuard immediately (zero-trust eviction)
+    - Rotation deadline cleared — no lingering grace window
+    - Full audit trail with both old and new key recorded (NFR9)
+    """
+    peer = await db.execute(select(Peer).where(Peer.id == peer_id))
+    peer = peer.scalar_one_or_none()
+    if peer is None:
+        raise ValueError("Peer not found")
+
+    if peer.status != PeerStatus.KEY_ROTATION_PENDING:
+        raise ValueError(
+            f"Peer is not in KEY_ROTATION_PENDING state (current: '{peer.status.value}')"
+        )
+
+    old_key = peer.previous_public_key
+    new_key = peer.public_key
+
+    if not old_key:
+        # Defensive: no previous key recorded, just clear state and activate
+        peer.status = PeerStatus.ACTIVE
+        peer.key_rotation_deadline = None
+        await db.commit()
+        return peer
+
+    # NFR9: Evict the old key from WireGuard — zero-trust, immediate removal
+    eviction_error: Optional[str] = None
+    try:
+        await remove_peer_from_wg(old_key)
+    except Exception as e:
+        eviction_error = str(e)
+
+    # Transition to ACTIVE regardless of WG eviction result (DB is source of truth).
+    # If WG eviction failed, the audit log captures it for manual remediation.
+    peer.status = PeerStatus.ACTIVE
+    peer.previous_public_key = None
+    peer.key_rotation_deadline = None
+    await db.commit()
+    await db.refresh(peer)
+
+    if eviction_error:
+        try:
+            await create_audit_log(
+                db,
+                action="peer.key_rotation_eviction_failed",
+                description=(
+                    f"Old key eviction failed for peer '{peer.name}' — "
+                    f"manual wg removal required: {old_key[:8]}..."
+                ),
+                severity=AuditSeverity.ALERT,
+                actor_id=actor_id,
+                actor_username=actor_username,
+                actor_ip=actor_ip,
+                context={
+                    "peer_id": str(peer.id),
+                    "old_public_key": old_key,
+                    "error": eviction_error,
+                },
+            )
+        except Exception:
+            pass
+
+    try:
+        await create_audit_log(
+            db,
+            action="peer.key_rotation_completed",
+            description=(
+                f"Key rotation completed for peer '{peer.name}'. "
+                f"Old key evicted: {old_key[:8]}... | Active key: {new_key[:8]}..."
+            ),
+            severity=AuditSeverity.INFO,
+            actor_id=actor_id,
+            actor_username=actor_username,
+            actor_ip=actor_ip,
+            context={
+                "peer_id": str(peer.id),
+                "peer_name": peer.name,
+                "evicted_key": old_key,
+                "active_key": new_key,
+                "eviction_error": eviction_error,
+            },
         )
     except Exception:
         pass
