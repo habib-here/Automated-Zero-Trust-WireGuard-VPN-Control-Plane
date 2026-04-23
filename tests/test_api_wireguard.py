@@ -6,8 +6,9 @@ Covers:
 """
 
 import pytest
+import pyotp
 import httpx
-from typing import Dict
+from typing import Dict, Tuple
 from uuid import uuid4
 from tests.conftest import wg_pubkey
 
@@ -95,7 +96,10 @@ class TestWireGuardStatus:
             assert isinstance(peer.get("public_key", ""), str)
 
     async def test_wireguard_status_active_peer_appears(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
         """A newly created peer appears in WireGuard status."""
         # Get initial status
@@ -133,10 +137,12 @@ class TestWireGuardStatus:
         # (depends on implementation — some systems require explicit activation)
         assert after_data["peer_count"] >= before_count
 
-        # Cleanup
+        # Cleanup — revoke requires live TOTP from MFA-enrolled admin (2FA guard)
+        mfa_headers, totp_secret = mfa_admin
         await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
-            headers=admin_headers,
+            headers=mfa_headers,
+            json={"totp_code": pyotp.TOTP(totp_secret).now()},
         )
 
     async def test_wireguard_status_suspended_peer_missing(

@@ -4,6 +4,8 @@ Shared pytest fixtures for API integration tests.
 Fixtures:
 - client: httpx.AsyncClient for all tests (FUNCTION-scoped — fresh per test)
 - admin_token/admin_headers: Default admin account (function-scoped)
+- mfa_admin: Fresh admin user with MFA enabled — returns (headers, totp_secret).
+             Required for revoke operations which enforce the 2FA guard.
 - viewer_token/viewer_headers: Auto-registered viewer account (function-scoped)
 - test_peer: Creates a peer with real WireGuard key, yields, cleans up via revoke
 - wg_pubkey(): Generate real WireGuard public key via subprocess
@@ -15,8 +17,9 @@ import subprocess
 import pytest
 import pytest_asyncio
 import httpx
+import pyotp
 from uuid import uuid4
-from typing import Dict, AsyncGenerator
+from typing import Dict, AsyncGenerator, Tuple
 
 # Add project root to path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -172,6 +175,72 @@ def viewer_headers(viewer_token: str) -> Dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
+# MFA-enabled admin fixture — required for revoke (2FA guard)
+# ---------------------------------------------------------------------------
+
+@pytest_asyncio.fixture(scope="function")
+async def mfa_admin(
+    admin_headers: Dict[str, str],
+) -> AsyncGenerator[Tuple[Dict[str, str], str], None]:
+    """
+    Create a fresh admin user, enable MFA, and return (auth_headers, totp_secret).
+
+    Why: POST /api/v1/peers/{id}/revoke enforces a 2FA guard — the caller must
+    supply a valid live TOTP code.  The default 'admin' account has no MFA
+    enrolled, so all revoke operations in tests must go through this fixture.
+
+    Usage in tests:
+        async def test_revoke(self, client, test_peer, mfa_admin):
+            mfa_headers, totp_secret = mfa_admin
+            code = pyotp.TOTP(totp_secret).now()
+            await client.post(f"/api/v1/peers/{test_peer['id']}/revoke",
+                              headers=mfa_headers, json={"totp_code": code})
+    """
+    username = f"mfa_adm_{uuid4().hex[:8]}"
+    password = "MfaAdmin@Secure99!"
+    email = f"{username}@ci.vpn.test"
+
+    async with httpx.AsyncClient(base_url=BASE_URL, timeout=15) as c:
+        # 1. Create a fresh admin user via the existing super_admin
+        r = await c.post(
+            "/api/v1/auth/register",
+            headers=admin_headers,
+            json={
+                "username": username,
+                "email": email,
+                "password": password,
+                "role": "admin",
+            },
+        )
+        if r.status_code != 201:
+            pytest.fail(f"mfa_admin fixture: could not create user — {r.text}")
+
+        # 2. Log in to get a Bearer token (MFA not yet enabled — direct login)
+        r = await c.post(
+            "/api/v1/auth/login",
+            json={"username": username, "password": password},
+        )
+        if r.status_code != 200:
+            pytest.fail(f"mfa_admin fixture: login failed — {r.text}")
+
+        token = r.json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        # 3. Enable MFA — server generates the TOTP secret and returns it once
+        r = await c.post("/api/v1/auth/mfa/setup", headers=headers)
+        if r.status_code != 200:
+            pytest.fail(f"mfa_admin fixture: MFA setup failed — {r.text}")
+
+        totp_secret: str = r.json()["secret"]
+
+    # Yield the auth headers and the raw TOTP secret to the test.
+    # The test generates fresh codes via:  pyotp.TOTP(totp_secret).now()
+    yield headers, totp_secret
+    # Note: the user is left in the DB — it's uniquely named so it won't
+    # conflict with other runs, and CI tears the whole stack down afterwards.
+
+
+# ---------------------------------------------------------------------------
 # Function-scoped client fixture
 # ---------------------------------------------------------------------------
 
@@ -190,10 +259,15 @@ async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
 
 @pytest_asyncio.fixture
 async def test_peer(
-    client: httpx.AsyncClient, admin_headers: Dict[str, str]
+    client: httpx.AsyncClient,
+    admin_headers: Dict[str, str],
+    mfa_admin: Tuple[Dict[str, str], str],
 ) -> AsyncGenerator[Dict, None]:
     """
     Function-scoped fixture that creates a test peer.
+
+    Cleanup uses mfa_admin because POST /revoke enforces the 2FA guard —
+    the default admin has no MFA enrolled and would get a 403.
     """
     pubkey = wg_pubkey()
     peer_name = f"test-peer-{uuid4().hex[:8]}"
@@ -216,11 +290,14 @@ async def test_peer(
 
     yield peer
 
-    # Cleanup: revoke the peer
+    # Cleanup: revoke with live TOTP code (2FA guard)
+    mfa_headers, totp_secret = mfa_admin
     try:
+        code = pyotp.TOTP(totp_secret).now()
         await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
-            headers=admin_headers,
+            headers=mfa_headers,
+            json={"totp_code": code},
         )
     except Exception:
         pass
@@ -228,10 +305,13 @@ async def test_peer(
 
 @pytest_asyncio.fixture
 async def another_test_peer(
-    client: httpx.AsyncClient, admin_headers: Dict[str, str]
+    client: httpx.AsyncClient,
+    admin_headers: Dict[str, str],
+    mfa_admin: Tuple[Dict[str, str], str],
 ) -> AsyncGenerator[Dict, None]:
     """
     Additional test peer fixture for tests that need multiple peers.
+    Cleanup uses mfa_admin for the same reason as test_peer (2FA guard on revoke).
     """
     pubkey = wg_pubkey()
     peer_name = f"test-peer-{uuid4().hex[:8]}"
@@ -254,10 +334,14 @@ async def another_test_peer(
 
     yield peer
 
+    # Cleanup: revoke with live TOTP code (2FA guard)
+    mfa_headers, totp_secret = mfa_admin
     try:
+        code = pyotp.TOTP(totp_secret).now()
         await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
-            headers=admin_headers,
+            headers=mfa_headers,
+            json={"totp_code": code},
         )
     except Exception:
         pass

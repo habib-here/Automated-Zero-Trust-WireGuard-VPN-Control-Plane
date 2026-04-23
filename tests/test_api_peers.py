@@ -13,8 +13,9 @@ Covers:
 
 import pytest
 import httpx
+import pyotp
 from uuid import uuid4
-from typing import Dict
+from typing import Dict, Tuple
 from tests.conftest import wg_pubkey
 
 pytestmark = pytest.mark.api
@@ -24,7 +25,10 @@ class TestCreatePeer:
     """Create peer endpoint tests (POST /api/v1/peers/)."""
 
     async def test_create_peer_valid(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
         """Valid peer creation returns 201 with peer data."""
         pubkey = wg_pubkey()
@@ -49,10 +53,12 @@ class TestCreatePeer:
         assert "assigned_ip" in data
         assert "created_at" in data
 
-        # Cleanup
+        # Cleanup — revoke requires live TOTP (2FA guard)
+        mfa_headers, totp_secret = mfa_admin
         await client.post(
             f"/api/v1/peers/{data['id']}/revoke",
-            headers=admin_headers,
+            headers=mfa_headers,
+            json={"totp_code": pyotp.TOTP(totp_secret).now()},
         )
 
     async def test_create_peer_same_name_allowed(
@@ -179,7 +185,10 @@ class TestCreatePeer:
         assert response.status_code in [401, 403]
 
     async def test_create_peer_with_description(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
         """Peer with description is created successfully."""
         pubkey = wg_pubkey()
@@ -200,10 +209,12 @@ class TestCreatePeer:
         data = response.json()
         assert data["description"] == description
 
-        # Cleanup
+        # Cleanup — revoke requires live TOTP (2FA guard)
+        mfa_headers, totp_secret = mfa_admin
         await client.post(
             f"/api/v1/peers/{data['id']}/revoke",
-            headers=admin_headers,
+            headers=mfa_headers,
+            json={"totp_code": pyotp.TOTP(totp_secret).now()},
         )
 
 
@@ -406,17 +417,27 @@ class TestPeerLifecycle:
         assert data["status"] != "suspended"
 
     async def test_revoke_active_peer(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str], test_peer: Dict
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        test_peer: Dict,
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
-        """Revoke an active peer changes status to revoked."""
+        """Revoke an active peer changes status to revoked.
+
+        Revoke enforces the 2FA guard (peer statechart §5) — the caller must
+        supply a valid live TOTP code. mfa_admin provides that capability.
+        """
         if test_peer["status"] != "active":
             pytest.skip("Peer not in 'active' state")
 
         peer_id = test_peer["id"]
+        mfa_headers, totp_secret = mfa_admin
 
         response = await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
-            headers=admin_headers,
+            headers=mfa_headers,
+            json={"totp_code": pyotp.TOTP(totp_secret).now()},
         )
 
         assert response.status_code == 200
@@ -424,14 +445,64 @@ class TestPeerLifecycle:
         assert data["status"] == "revoked"
         assert data["revoked_at"] is not None
 
+    async def test_revoke_requires_totp(
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        test_peer: Dict,
+    ):
+        """Revoke without TOTP (admin has no MFA) returns 403.
+
+        Verifies that the 2FA guard is actually enforced server-side.
+        The default admin has no MFA enrolled → server blocks the revoke.
+        """
+        peer_id = test_peer["id"]
+
+        # No totp_code in body — the default admin has no MFA → 403
+        response = await client.post(
+            f"/api/v1/peers/{peer_id}/revoke",
+            headers=admin_headers,
+            json={"totp_code": "000000"},  # admin has no MFA → 403 before TOTP check
+        )
+
+        assert response.status_code == 403
+        assert "MFA must be enabled" in response.json()["detail"]
+
+    async def test_revoke_invalid_totp_rejected(
+        self,
+        client: httpx.AsyncClient,
+        test_peer: Dict,
+        mfa_admin: Tuple[Dict[str, str], str],
+    ):
+        """Wrong TOTP code on revoke returns 401.
+
+        MFA is enabled but code is deliberately wrong — server rejects it.
+        """
+        peer_id = test_peer["id"]
+        mfa_headers, _ = mfa_admin
+
+        response = await client.post(
+            f"/api/v1/peers/{peer_id}/revoke",
+            headers=mfa_headers,
+            json={"totp_code": "000000"},  # wrong code
+        )
+
+        assert response.status_code == 401
+        assert "Invalid TOTP" in response.json()["detail"]
+
     async def test_revoke_suspended_peer(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str], test_peer: Dict
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        test_peer: Dict,
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
         """Revoke a suspended peer."""
         if test_peer["status"] != "active":
             pytest.skip("Peer not in 'active' state")
 
         peer_id = test_peer["id"]
+        mfa_headers, totp_secret = mfa_admin
 
         # Suspend first
         await client.post(
@@ -439,10 +510,11 @@ class TestPeerLifecycle:
             headers=admin_headers,
         )
 
-        # Then revoke
+        # Then revoke with 2FA guard
         response = await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
-            headers=admin_headers,
+            headers=mfa_headers,
+            json={"totp_code": pyotp.TOTP(totp_secret).now()},
         )
 
         assert response.status_code == 200
@@ -450,18 +522,24 @@ class TestPeerLifecycle:
         assert data["status"] == "revoked"
 
     async def test_restore_revoked_peer_invalid(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str], test_peer: Dict
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        test_peer: Dict,
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
         """Cannot restore a revoked peer (returns 400)."""
         peer_id = test_peer["id"]
+        mfa_headers, totp_secret = mfa_admin
 
-        # Revoke
+        # Revoke with 2FA guard
         await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
-            headers=admin_headers,
+            headers=mfa_headers,
+            json={"totp_code": pyotp.TOTP(totp_secret).now()},
         )
 
-        # Try to restore
+        # Try to restore — should fail (revoked is a terminal state)
         response = await client.post(
             f"/api/v1/peers/{peer_id}/restore",
             headers=admin_headers,
@@ -527,7 +605,10 @@ class TestIPAM:
         assert data["available"] + data["allocated"] == data["total"]
 
     async def test_ipam_ip_allocated_on_create(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
         """Creating a peer allocates an IP."""
         # Get stats before
@@ -561,14 +642,20 @@ class TestIPAM:
         # Allocated should increase by 1
         assert after_data["allocated"] == before_data["allocated"] + 1
 
-        # Cleanup
+        # Cleanup — revoke requires live TOTP from MFA-enrolled admin (2FA guard)
+        mfa_headers, totp_secret = mfa_admin
         await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
-            headers=admin_headers,
+            headers=mfa_headers,
+            json={"totp_code": pyotp.TOTP(totp_secret).now()},
         )
 
     async def test_ipam_ip_released_on_revoke(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str], test_peer: Dict
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        test_peer: Dict,
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
         """Revoking a peer releases its IP."""
         if test_peer["status"] != "active":
@@ -582,10 +669,12 @@ class TestIPAM:
         before_data = before.json()
         before_available = before_data["available"]
 
-        # Revoke
+        # Revoke — requires live TOTP from MFA-enrolled admin (2FA guard)
+        mfa_headers, totp_secret = mfa_admin
         await client.post(
             f"/api/v1/peers/{test_peer['id']}/revoke",
-            headers=admin_headers,
+            headers=mfa_headers,
+            json={"totp_code": pyotp.TOTP(totp_secret).now()},
         )
 
         # Get stats after revoke

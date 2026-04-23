@@ -10,9 +10,10 @@ Covers:
 """
 
 import pytest
+import pyotp
 import httpx
 from uuid import uuid4
-from typing import Dict
+from typing import Dict, Tuple
 from tests.conftest import wg_pubkey
 
 pytestmark = pytest.mark.api
@@ -103,7 +104,10 @@ class TestInputValidation:
     """Input validation and sanitization tests."""
 
     async def test_xss_in_peer_name(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
         """XSS payload in peer name is stored as literal text (not executed)."""
         pubkey = wg_pubkey()
@@ -123,17 +127,22 @@ class TestInputValidation:
         if response.status_code == 201:
             data = response.json()
             assert data["name"] == xss_payload
-            # Cleanup
+            # Cleanup — revoke requires live TOTP from MFA-enrolled admin (2FA guard)
+            mfa_headers, totp_secret = mfa_admin
             await client.post(
                 f"/api/v1/peers/{data['id']}/revoke",
-                headers=admin_headers,
+                headers=mfa_headers,
+                json={"totp_code": pyotp.TOTP(totp_secret).now()},
             )
         else:
             # If rejected, that's also correct (validation error)
             assert response.status_code in [400, 422]
 
     async def test_xss_in_peer_description(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
         """XSS payload in description is stored as literal text."""
         pubkey = wg_pubkey()
@@ -154,10 +163,12 @@ class TestInputValidation:
             data = response.json()
             # XSS should be stored as-is, not executed
             assert data["description"] == xss_payload
-            # Cleanup
+            # Cleanup — revoke requires live TOTP from MFA-enrolled admin (2FA guard)
+            mfa_headers, totp_secret = mfa_admin
             await client.post(
                 f"/api/v1/peers/{data['id']}/revoke",
-                headers=admin_headers,
+                headers=mfa_headers,
+                json={"totp_code": pyotp.TOTP(totp_secret).now()},
             )
         else:
             assert response.status_code in [400, 422]
@@ -179,7 +190,10 @@ class TestInputValidation:
         assert response.status_code in [401, 422]
 
     async def test_sql_injection_in_peer_name(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
         """SQL injection in peer name is treated as literal."""
         pubkey = wg_pubkey()
@@ -202,10 +216,12 @@ class TestInputValidation:
                 headers=admin_headers,
             )
             assert peers_response.status_code == 200
-            # Cleanup
+            # Cleanup — revoke requires live TOTP from MFA-enrolled admin (2FA guard)
+            mfa_headers, totp_secret = mfa_admin
             await client.post(
                 f"/api/v1/peers/{response.json()['id']}/revoke",
-                headers=admin_headers,
+                headers=mfa_headers,
+                json={"totp_code": pyotp.TOTP(totp_secret).now()},
             )
         else:
             assert response.status_code in [400, 422]
@@ -309,10 +325,16 @@ class TestRBAC:
     async def test_viewer_cannot_revoke_peer(
         self, client: httpx.AsyncClient, viewer_headers: Dict[str, str], test_peer: Dict
     ):
-        """Viewer role cannot revoke peers."""
+        """Viewer role cannot revoke peers.
+
+        A body with totp_code is included so Pydantic doesn't short-circuit
+        with 422 before the RBAC/MFA guard fires. The viewer token is the
+        meaningful input — RBAC or MFA guard must still reject it with 403.
+        """
         response = await client.post(
             f"/api/v1/peers/{test_peer['id']}/revoke",
             headers=viewer_headers,
+            json={"totp_code": "000000"},  # dummy — RBAC/MFA rejects before TOTP check
         )
 
         assert response.status_code in [401, 403]
@@ -329,7 +351,10 @@ class TestRBAC:
         assert response.status_code in [401, 403]
 
     async def test_admin_can_create_peer(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
+        self,
+        client: httpx.AsyncClient,
+        admin_headers: Dict[str, str],
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
         """Admin role can create peers."""
         pubkey = wg_pubkey()
@@ -345,22 +370,29 @@ class TestRBAC:
         )
 
         assert response.status_code == 201
-        # Cleanup
+        # Cleanup — revoke requires live TOTP from MFA-enrolled admin (2FA guard)
+        mfa_headers, totp_secret = mfa_admin
         await client.post(
             f"/api/v1/peers/{response.json()['id']}/revoke",
-            headers=admin_headers,
+            headers=mfa_headers,
+            json={"totp_code": pyotp.TOTP(totp_secret).now()},
         )
 
     async def test_admin_can_revoke_peer(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str], test_peer: Dict
+        self,
+        client: httpx.AsyncClient,
+        test_peer: Dict,
+        mfa_admin: Tuple[Dict[str, str], str],
     ):
-        """Admin role can revoke peers."""
+        """Admin role with MFA can revoke peers (2FA guard enforced)."""
         if test_peer["status"] != "active":
             pytest.skip("Peer not in 'active' state")
 
+        mfa_headers, totp_secret = mfa_admin
         response = await client.post(
             f"/api/v1/peers/{test_peer['id']}/revoke",
-            headers=admin_headers,
+            headers=mfa_headers,
+            json={"totp_code": pyotp.TOTP(totp_secret).now()},
         )
 
         assert response.status_code == 200
