@@ -2,7 +2,8 @@
 Authentication & Authorization Middleware — JWT verification and RBAC enforcement.
 
 Security features:
-- Extracts and validates JWT from Authorization header (Bearer scheme)
+- Extracts JWT from httpOnly cookie (primary — browser sessions, A2 XSS threat model)
+- Falls back to Authorization: Bearer header (API clients, tests, curl)
 - Checks token blacklist in Redis (for logged-out tokens)
 - Enforces role-based access control (super_admin > admin > viewer)
 - Returns generic error messages — no information leakage
@@ -19,27 +20,44 @@ from src.models.database import get_db
 from src.services.auth_service import decode_token, get_user_by_id
 from src.services.redis_service import is_token_blacklisted
 
-# Bearer token extractor
-security_scheme = HTTPBearer()
+# Optional bearer extractor — auto_error=False so a missing header doesn't
+# immediately 401; cookie-based auth is the primary path (A2 design §5.2).
+_bearer = HTTPBearer(auto_error=False)
 
 
 async def get_current_user(
     request: Request,
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Dependency: Extract and validate the current user from JWT.
-    Input: HTTP request with Authorization: Bearer <token>
-    Output: User object if valid
-    Security checks:
+    Dual-mode authentication: httpOnly cookie (browser) OR Authorization: Bearer (API).
+
+    Priority:
+      1. access_token httpOnly cookie  ← browser sessions (XSS-safe, A2 §5.2 / §7)
+      2. Authorization: Bearer header  ← API clients, automated tests, curl
+
+    Security checks (both modes):
       1. Token signature is valid
       2. Token is not expired
-      3. Token is not blacklisted (logged out)
-      4. User exists and is active
-      5. Account is not locked
+      3. Token type is 'access'
+      4. Token is not blacklisted (logged out)
+      5. User exists and is active
+      6. Account is not locked
     """
-    token = credentials.credentials
+    # --- 1. Try httpOnly cookie (primary path — browser sessions) ---
+    token: Optional[str] = request.cookies.get("access_token")
+
+    # --- 2. Fall back to Authorization: Bearer header (API clients / tests) ---
+    if not token and credentials:
+        token = credentials.credentials
+
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     # Decode and verify JWT signature + expiration
     payload = decode_token(token)

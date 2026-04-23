@@ -101,10 +101,10 @@ async def lifespan(app: FastAPI):
                 session,
                 username="admin",
                 email="admin@vpn.local",
-                password="Admin@SecureVPN2026!",
+                password=settings.admin_password,
                 role="super_admin",
             )
-            logger.info("Default super_admin created (username: admin)")
+            logger.info("Default super_admin created (username: admin) — set ADMIN_PASSWORD env var to override default")
 
     logger.info(f"Control Plane ready on {settings.app_host}:{settings.app_port}")
     yield

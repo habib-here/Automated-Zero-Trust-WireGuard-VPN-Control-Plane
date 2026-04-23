@@ -1,24 +1,29 @@
 /* ═══════════════════════════════════════════════════════════════════
    Zero-Trust WireGuard VPN Control Plane — SPA Frontend
-   Security: JWT in JS memory only — never localStorage/cookies.
+   Security: JWT stored in httpOnly, SameSite=strict cookies (A2 §5.2 / §7).
+     - Browser sends cookies automatically on every same-origin request.
+     - JavaScript cannot read httpOnly cookies → XSS cannot steal tokens.
+     - accessToken kept in memory ONLY for decoding user info (username/role)
+       at login time; it is never sent as an Authorization header.
    Design: terminal aesthetic ported from claude.ai/design prototype.
 ═══════════════════════════════════════════════════════════════════ */
 
 'use strict';
 
-// ── In-memory token store (no persistent storage) ───────────────
-let accessToken  = null;
-let refreshToken = null;
+// ── In-memory state — NOT used for auth (cookies handle that) ────
+let accessToken  = null;   // kept only to decode username/role from JWT payload
 let mfaToken     = null;
 let currentUser  = null;   // { username, role }
 
 const API = '/api/v1';
 
 // ── API helper ──────────────────────────────────────────────────
+// credentials: 'include' tells the browser to send the httpOnly auth cookie
+// automatically.  We never put the token in an Authorization header here —
+// the cookie is the sole auth mechanism for browser sessions (A2 §5.2).
 async function api(path, method = 'GET', body = null) {
   const hdrs = { 'Content-Type': 'application/json' };
-  if (accessToken) hdrs['Authorization'] = `Bearer ${accessToken}`;
-  const opts = { method, headers: hdrs };
+  const opts = { method, headers: hdrs, credentials: 'include' };
   if (body) opts.body = JSON.stringify(body);
 
   let res = await fetch(`${API}${path}`, opts);
@@ -26,8 +31,8 @@ async function api(path, method = 'GET', body = null) {
   if (res.status === 401) {
     const refreshed = await tryRefresh();
     if (refreshed) {
-      hdrs['Authorization'] = `Bearer ${accessToken}`;
-      res = await fetch(`${API}${path}`, { ...opts, headers: hdrs });
+      // Cookie was rotated by tryRefresh — retry with the new cookie
+      res = await fetch(`${API}${path}`, opts);
     } else {
       logout();
       throw new Error('Session expired — please log in again.');
@@ -57,17 +62,17 @@ async function api(path, method = 'GET', body = null) {
 }
 
 async function tryRefresh() {
-  if (!refreshToken) return false;
+  // The refresh_token httpOnly cookie is sent automatically by credentials: 'include'.
+  // No need to read or send it from JavaScript — that's the whole point.
   try {
     const res = await fetch(`${API}/auth/refresh`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: refreshToken }),
+      credentials: 'include',
     });
     if (!res.ok) return false;
     const d = await res.json();
-    accessToken  = d.access_token;
-    refreshToken = d.refresh_token;
+    // Update in-memory accessToken so extractUser() stays accurate after refresh
+    if (d.access_token) accessToken = d.access_token;
     return true;
   } catch { return false; }
 }
@@ -91,6 +96,7 @@ async function handleLogin() {
     const res = await fetch(`${API}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',   // receive httpOnly auth cookies from server
       body: JSON.stringify({ username, password }),
     });
     const d = await res.json();
@@ -106,8 +112,8 @@ async function handleLogin() {
       document.getElementById('login-step2').classList.remove('d-none');
       document.getElementById('mfa-code').focus();
     } else {
-      accessToken  = d.access_token;
-      refreshToken = d.refresh_token;
+      // Keep access_token in memory only for user-info decoding — NOT for auth
+      accessToken = d.access_token;
       extractUser(d.access_token, username);
       showDashboard();
     }
@@ -136,6 +142,7 @@ async function handleMFA() {
     const res = await fetch(`${API}/auth/mfa/verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',   // receive httpOnly auth cookies from server
       body: JSON.stringify({ mfa_token: mfaToken, totp_code: code }),
     });
     const d = await res.json();
@@ -145,9 +152,9 @@ async function handleMFA() {
       return;
     }
 
-    accessToken  = d.access_token;
-    refreshToken = d.refresh_token;
-    mfaToken     = null;
+    // Keep access_token in memory only for user-info decoding — NOT for auth
+    accessToken = d.access_token;
+    mfaToken    = null;
     extractUser(d.access_token, null);
     showDashboard();
   } catch {
@@ -202,14 +209,13 @@ function showDashboard() {
 }
 
 function logout() {
-  if (accessToken) {
-    fetch(`${API}/auth/logout`, {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${accessToken}` },
-      body:    JSON.stringify({ refresh_token: refreshToken }),
-    }).catch(() => {});
-  }
-  accessToken = refreshToken = mfaToken = currentUser = null;
+  // POST /auth/logout with credentials: 'include' so the server receives the
+  // httpOnly cookie, blacklists it in Redis, and clears both auth cookies.
+  fetch(`${API}/auth/logout`, {
+    method:      'POST',
+    credentials: 'include',
+  }).catch(() => {});
+  accessToken = mfaToken = currentUser = null;
   _mfaSetupData = null;
   _usersData    = [];
   _usersFilter  = 'all';
