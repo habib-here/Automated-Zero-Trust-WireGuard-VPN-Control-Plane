@@ -148,8 +148,8 @@ async def get_peer(
 @router.post("/{peer_id}/revoke", response_model=PeerResponse, summary="Revoke peer access")
 async def revoke_peer_access(
     peer_id: UUID,
-    body: Optional[RevokePeerRequest] = None,
     request: Request,
+    body: Optional[RevokePeerRequest] = None,
     db: AsyncSession = Depends(get_db),
     user=Depends(require_admin),
 ):
