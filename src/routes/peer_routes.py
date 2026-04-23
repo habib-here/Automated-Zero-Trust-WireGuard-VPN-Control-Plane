@@ -166,7 +166,7 @@ async def revoke_peer_access(
         if body is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="TOTP code is required for MFA-enabled accounts.",
+                detail="Request body with TOTP code is required for MFA-enabled accounts.",
             )
 
         mfa_secret = get_decrypted_mfa_secret(user)
