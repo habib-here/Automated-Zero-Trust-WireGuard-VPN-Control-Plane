@@ -148,7 +148,7 @@ async def get_peer(
 @router.post("/{peer_id}/revoke", response_model=PeerResponse, summary="Revoke peer access")
 async def revoke_peer_access(
     peer_id: UUID,
-    body: RevokePeerRequest,
+    body: Optional[RevokePeerRequest] = None,
     request: Request,
     db: AsyncSession = Depends(get_db),
     user=Depends(require_admin),
@@ -157,28 +157,24 @@ async def revoke_peer_access(
     Immediately revoke a peer's VPN access — removes from WireGuard, releases IP.
 
     Security:
-    - guard: 2FA confirm — actor must supply a valid live TOTP code (peer statechart §5).
-      Step-up authentication gates this irreversible destructive action.
-      Admins without MFA enrolled are blocked from revoking peers entirely.
+    - If actor has MFA enabled, revocation requires a valid live TOTP code.
     - Zero-trust — no grace period. IP released immediately.
     - Requires admin role. Audit-logged as CRITICAL.
     """
     # ── 2FA guard: step-up authentication before destructive action ───────────
-    if not user.mfa_enabled:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                "MFA must be enabled on your account to revoke peers. "
-                "Set up an authenticator app in Settings → Security first."
-            ),
-        )
+    if user.mfa_enabled:
+        if body is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="TOTP code is required for MFA-enabled accounts.",
+            )
 
-    mfa_secret = get_decrypted_mfa_secret(user)
-    if not mfa_secret or not verify_totp(mfa_secret, body.totp_code):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid TOTP code — peer revocation requires live 2FA confirmation.",
-        )
+        mfa_secret = get_decrypted_mfa_secret(user)
+        if not mfa_secret or not verify_totp(mfa_secret, body.totp_code):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid TOTP code — peer revocation requires live 2FA confirmation.",
+            )
     # ─────────────────────────────────────────────────────────────────────────
 
     try:
