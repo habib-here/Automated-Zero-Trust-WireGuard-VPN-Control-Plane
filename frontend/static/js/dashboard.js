@@ -501,7 +501,7 @@ async function renderPeers(filter) {
                     <td style="color:var(--t2)">${fmtShort(p.created_at)}</td>
                     <td style="text-align:right;position:relative;overflow:visible">
                       <button class="btn" style="padding:2px 8px"
-                              onclick="event.stopPropagation();toggleCtx(event,'${esc(p.id)}','${esc(p.status)}')">
+                              onclick="event.stopPropagation();toggleCtx(event,'${esc(p.id)}','${esc(p.status)}','${esc(p.name)}')">
                         ⋮
                       </button>
                       <div id="ctx-${esc(p.id)}" class="ctx-menu d-none"></div>
@@ -520,7 +520,7 @@ async function renderPeers(filter) {
     </div>`;
 }
 
-function toggleCtx(e, peerId, status) {
+function toggleCtx(e, peerId, status, peerName) {
   e.stopPropagation();
   // Close all other context menus
   document.querySelectorAll('.ctx-menu').forEach(m => {
@@ -544,7 +544,7 @@ function toggleCtx(e, peerId, status) {
       items.push(`<button class="ctx-item" onclick="restorePeer('${peerId}')">Restore</button>`);
     }
     if (status !== 'revoked') {
-      items.push(`<button class="ctx-item dng" onclick="revokePeer('${peerId}')">Revoke Access</button>`);
+      items.push(`<button class="ctx-item dng" onclick="revokePeer('${peerId}','${(peerName||peerId).replace(/'/g,"\\'")}')">Revoke Access</button>`);
     }
     menu.innerHTML = items.join('');
     menu.classList.remove('d-none');
@@ -648,7 +648,7 @@ ${esc(peer.public_key)}</div>
     btns.push(`<button class="btn prim" onclick="restorePeer('${peer.id}')">Restore</button>`);
   }
   if (peer.status !== 'revoked' && peer.status !== 'archived') {
-    btns.push(`<button class="btn dng" onclick="revokePeer('${peer.id}')">Revoke</button>`);
+    btns.push(`<button class="btn dng" onclick="revokePeer('${peer.id}','${(peer.name||peer.id).replace(/'/g,"\\'")}')">Revoke</button>`);
   }
   document.getElementById('drawer-footer').innerHTML =
     `<div class="btns">${btns.join('') || '<span style="font-size:10px;color:var(--t2)">No actions available.</span>'}</div>`;
@@ -1020,13 +1020,61 @@ async function restorePeer(id) {
   } catch (e) { alert('Failed to restore: ' + e.message); }
 }
 
-async function revokePeer(id) {
-  if (!confirm('Permanently revoke this peer? This cannot be undone.')) return;
+// ── Revoke Peer — 2FA Guard (peer statechart §5) ─────────────────
+// Revoke is irreversible — requires a live TOTP code before the API call fires.
+
+let _revokingPeerId   = null;
+let _revokingPeerName = null;
+
+function revokePeer(id, name) {
+  _revokingPeerId   = id;
+  _revokingPeerName = name || id;
+
+  const lbl = document.getElementById('revoke-peer-label');
+  if (lbl) lbl.textContent = _revokingPeerName;
+
+  const errEl = document.getElementById('revoke-modal-error');
+  if (errEl) errEl.textContent = '';
+
+  const inp = document.getElementById('revoke-totp-code');
+  if (inp) inp.value = '';
+
+  const btn = document.getElementById('revoke-submit-btn');
+  if (btn) { btn.disabled = false; btn.textContent = 'Revoke Now →'; }
+
+  document.getElementById('revokeConfirmModal').classList.remove('d-none');
+  setTimeout(() => inp && inp.focus(), 50);
+}
+
+function closeRevokeModal() {
+  document.getElementById('revokeConfirmModal').classList.add('d-none');
+  _revokingPeerId = _revokingPeerName = null;
+}
+
+async function submitRevoke() {
+  const code = (document.getElementById('revoke-totp-code').value || '').trim();
+  const errEl = document.getElementById('revoke-modal-error');
+
+  if (!code || code.length !== 6 || !/^\d{6}$/.test(code)) {
+    errEl.textContent = 'Enter your 6-digit authenticator code.';
+    return;
+  }
+
+  const btn = document.getElementById('revoke-submit-btn');
+  btn.disabled    = true;
+  btn.textContent = 'Revoking…';
+  errEl.textContent = '';
+
   try {
-    await api(`/peers/${id}/revoke`, 'POST');
+    await api(`/peers/${_revokingPeerId}/revoke`, 'POST', { totp_code: code });
+    closeRevokeModal();
     closeDrawer();
     currentPage === 'peers' ? renderPeers(_peersFilter) : renderOverview();
-  } catch (e) { alert('Failed to revoke: ' + e.message); }
+  } catch (e) {
+    errEl.textContent = e.message || 'Revocation failed.';
+    btn.disabled    = false;
+    btn.textContent = 'Revoke Now →';
+  }
 }
 
 // ── NFR9: Key Rotation ────────────────────────────────────────────

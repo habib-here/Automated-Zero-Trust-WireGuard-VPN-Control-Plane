@@ -48,7 +48,13 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # --- Rate Limiter ---
-limiter = Limiter(key_func=get_remote_address)
+# default_limits applies the configured cap to EVERY route automatically.
+# Individual endpoints (login, mfa/verify) override this with stricter limits.
+# Value comes from RATE_LIMIT_API env var (default: "60/minute").
+limiter = Limiter(
+    key_func=get_remote_address,
+    default_limits=[settings.rate_limit_api],
+)
 
 
 # --- Application Lifecycle ---

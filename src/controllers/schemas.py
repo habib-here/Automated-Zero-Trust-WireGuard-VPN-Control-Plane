@@ -207,6 +207,31 @@ class KeyRotationResponse(BaseModel):
         from_attributes = True
 
 
+# --- Peer Revocation 2FA Guard ---
+
+class RevokePeerRequest(BaseModel):
+    """
+    Revoke-peer confirmation body — enforces the 2FA guard from the peer statechart.
+
+    Revoking a peer is irreversible: the IP is released and the key is removed from
+    WireGuard immediately.  Requiring the actor's live TOTP code ensures:
+      1. The session has not been silently hijacked (step-up authentication).
+      2. A human is deliberately confirming a destructive action.
+    The TOTP code is verified server-side and never stored or logged.
+    """
+    totp_code: str = Field(
+        ..., min_length=6, max_length=6,
+        description="Current 6-digit TOTP code from your authenticator app",
+    )
+
+    @field_validator("totp_code")
+    @classmethod
+    def validate_totp_digits(cls, v):
+        if not v.isdigit():
+            raise ValueError("TOTP code must be exactly 6 digits")
+        return v
+
+
 # --- Generic ---
 
 class MessageResponse(BaseModel):

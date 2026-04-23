@@ -345,6 +345,49 @@
 </div>
 
 
+<!-- ═══════════════════════════════════════════════════════════════
+     REVOKE PEER MODAL — 2FA Guard (peer statechart §5)
+     Irreversible action: requires live TOTP before the API call fires.
+═══════════════════════════════════════════════════════════════ -->
+<div class="modal-overlay d-none" id="revokeConfirmModal"
+     onclick="if(event.target===this)closeRevokeModal()">
+  <div class="modal-box" style="max-width:420px">
+    <div class="modal-hdr" style="color:var(--err)">
+      <span>⚠ Revoke Peer Access</span>
+      <button class="modal-close" onclick="closeRevokeModal()">✕</button>
+    </div>
+    <div class="modal-bdy">
+      <p style="font-size:11px;color:var(--t1);margin:0 0 14px">
+        You are about to permanently revoke access for
+        <strong id="revoke-peer-label" style="color:var(--t0)">—</strong>.<br>
+        This is <strong style="color:var(--err)">irreversible</strong> —
+        the WireGuard key is removed and the IP is released immediately.<br><br>
+        Enter your <strong style="color:var(--accent)">6-digit TOTP code</strong>
+        to confirm this action.
+      </p>
+      <div class="field-group">
+        <label class="field-lbl" for="revoke-totp-code">
+          Authenticator Code
+          <span style="color:var(--t2);font-size:9px;font-weight:400;text-transform:none;letter-spacing:0">
+            (2FA guard — step-up auth for destructive actions)
+          </span>
+        </label>
+        <input type="text" id="revoke-totp-code" class="field-input mono"
+               placeholder="000000" maxlength="6" autocomplete="one-time-code"
+               style="font-size:1.1rem;letter-spacing:0.15em;text-align:center">
+      </div>
+      <div id="revoke-modal-error" style="color:var(--err);font-size:10px;min-height:16px"></div>
+    </div>
+    <div class="modal-ftr">
+      <button class="btn" onclick="closeRevokeModal()">Cancel</button>
+      <button id="revoke-submit-btn" class="btn dng" onclick="submitRevoke()">
+        Revoke Now →
+      </button>
+    </div>
+  </div>
+</div>
+
+
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script src="/static/js/dashboard.js"></script>
 </body>
