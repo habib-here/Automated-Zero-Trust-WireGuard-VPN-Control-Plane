@@ -97,6 +97,9 @@ jobs:
           CORS_ORIGINS=http://localhost:3000,http://localhost:8000
           LOG_LEVEL=INFO
           RATE_LIMIT_API=1000/minute
+          RATE_LIMIT_LOGIN=1000/minute
+          RATE_LIMIT_MFA=1000/minute
+          RATE_LIMIT_REGISTER=1000/minute
           ENVEOF
 
       - name: Generate valid Fernet encryption key
