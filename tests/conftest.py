@@ -198,7 +198,7 @@ async def mfa_admin(
     """
     username = f"mfa_adm_{uuid4().hex[:8]}"
     password = "MfaAdmin@Secure99!"
-    email = f"{username}@ci.vpn.test"
+    email = f"{username}@example.com"
 
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=15) as c:
         # 1. Create a fresh admin user via the existing super_admin
