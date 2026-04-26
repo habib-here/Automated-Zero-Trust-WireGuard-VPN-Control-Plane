@@ -15,24 +15,24 @@ A secure, API-driven control plane for managing WireGuard VPN infrastructure. Bu
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│                    Trust Boundary                        │
-│  ┌──────────┐   ┌──────────┐   ┌──────────────────┐    │
-│  │  FastAPI  │──▶│  Service  │──▶│   PostgreSQL     │    │
-│  │  Routes   │   │  Layer    │   │   (Users, Peers, │    │
-│  │  + RBAC   │   │          │   │    IPAM, Logs)    │    │
-│  └──────────┘   └──────────┘   └──────────────────┘    │
-│       │              │                                   │
-│       ▼              ▼                                   │
+│                    Trust Boundary                       │
+│  ┌───────────┐   ┌──────────┐   ┌──────────────────┐    │
+│  │  FastAPI  │-->│  Service │-->│   PostgreSQL     │    │
+│  │  Routes   │   │  Layer   │   │   (Users, Peers, │    │
+│  │  + RBAC   │   │          │   │    IPAM, Logs)   │    │
+│  └───────────┘   └──────────┘   └──────────────────┘    │
+│       │              │                                  │
+│       ▼              ▼                                  │
 │  ┌──────────┐   ┌──────────┐                            │
-│  │  Redis    │   │  WG Sync │──── wg set / wg-quick ───│──▶ WireGuard Server
-│  │ (Tokens,  │   │  Agent   │                            │
-│  │  Rates)   │   └──────────┘                            │
-│  └──────────┘                                            │
-│       │                                                  │
-│  ┌──────────┐                                            │
-│  │  Admin    │◀── JWT Bearer Token                       │
-│  │ Dashboard │                                           │
-│  └──────────┘                                            │
+│  │  Redis   │   │  WG Sync │──── wg set / wg-quick ─────│──▶ WireGuard Server
+│  │ (Tokens, │   │  Agent   │                            │
+│  │  Rates)  │   └──────────┘                            │
+│  └──────────┘                                           │
+│       │                                                 │
+│  ┌──────────┐                                           │
+│  │  Admin   │<-- JWT Bearer Token                       │
+│  │ Dashboard│                                           │
+│  └──────────┘                                           │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -145,8 +145,6 @@ wireguard-vpn-control-plane/
 │       └── js/dashboard.js          # API client (tokens in memory)
 │
 ├── tests/                           # Test suite
-│   ├── test_validators.py           # Input validation tests
-│   └── test_auth.py                 # Crypto and auth tests
 │
 └── docs/
     └── SECURITY.md                  # Security design document
@@ -166,7 +164,7 @@ wireguard-vpn-control-plane/
 
 ```bash
 # 1. Clone the repository
-git clone <repo-url>
+git clone https://github.com/habib-here/Automated-Zero-Trust-WireGuard-VPN-Control-Plane.git
 cd wireguard-vpn-control-plane
 
 # 2. Create virtual environment
@@ -249,19 +247,6 @@ docker-compose up -d
 |--------|----------|-------------|---------------|
 | GET | `/health` | Health check | No |
 | GET | `/api/docs` | Swagger UI (dev only) | No |
-
----
-
-## Running Tests
-
-```bash
-# Run all tests
-pytest tests/ -v
-
-# Run specific test file
-pytest tests/test_validators.py -v
-pytest tests/test_auth.py -v
-```
 
 ---
 
