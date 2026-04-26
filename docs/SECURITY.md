@@ -32,9 +32,24 @@ This document maps the security architecture implemented in code to the threat m
 - **Access token:** 15-minute lifetime, contains `sub` (user ID) and `role`
 - **Refresh token:** 24-hour lifetime, used only to obtain new access tokens
 - **Blacklisting:** On logout, the access token is added to Redis with TTL matching its remaining lifetime. Every authenticated request checks the blacklist.
-- **Frontend storage:** Tokens are stored in JavaScript variables only — never in localStorage, sessionStorage, or cookies. This prevents XSS attacks from stealing tokens.
 
-### 1.4 Account Lockout
+### 1.4 Session Management (httpOnly Cookies)
+- **Location:** `src/routes/auth_routes.py` → `_set_auth_cookies()`, `_clear_auth_cookies()`; `src/middleware/auth_middleware.py`
+- **Mechanism:** After successful login (or MFA verification), the server sets two httpOnly cookies:
+
+  | Cookie | Flags | Purpose |
+  |--------|-------|---------|
+  | `access_token` | `httpOnly`, `SameSite=strict`, `Secure` (production), 15-min TTL | Authenticated API requests |
+  | `refresh_token` | `httpOnly`, `SameSite=strict`, `Secure` (production), 24-hour TTL | Silent token renewal |
+
+- **Why httpOnly:** JavaScript cannot read httpOnly cookies — even if XSS executes in the browser, the attacker cannot exfiltrate the token. This directly mitigates the XSS token theft threat from Assignment 2 §5.2 / §7.
+- **SameSite=strict:** Cookies are never sent on cross-site requests, eliminating CSRF risk without a separate CSRF token.
+- **Secure flag:** Set to `True` when `APP_ENV=production` — cookies are only transmitted over HTTPS. In development (HTTP), the flag is omitted so local testing works without TLS.
+- **Dual-mode authentication:** `src/middleware/auth_middleware.py` checks the `access_token` cookie first. If absent, it falls back to the `Authorization: Bearer` header — this preserves backward compatibility with API clients and integration tests that use Bearer tokens directly.
+- **Logout:** `POST /api/v1/auth/logout` calls `_clear_auth_cookies()` which issues `delete_cookie()` for both tokens (sets `Max-Age=0`), immediately invalidating the browser session. The access token is also added to the Redis blacklist.
+- **No client-side token storage:** The browser never sees raw token strings — the dashboard's JavaScript makes requests with `credentials: 'include'`, and the httpOnly cookie is attached automatically by the browser.
+
+### 1.5 Account Lockout
 - **Location:** `src/services/auth_service.py` → `check_and_handle_lockout()`
 - **Threshold:** 5 failed attempts → 30-minute lockout
 - **Tracking:** `failed_login_attempts` and `locked_until` fields on the User model
