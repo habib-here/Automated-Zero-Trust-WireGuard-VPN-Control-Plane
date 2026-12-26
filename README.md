@@ -263,3 +263,13 @@ docker-compose up -d
 | FR12/NFR12 — Security scanning | SAST pipeline ready (see docs) |
 | FR13/NFR13 — RBAC | Role-based middleware on every route |
 | FR14/NFR14 — Rate limiting | SlowAPI + Redis rate limiter |
+
+---
+
+## License
+
+Copyright (C) 2026 Habib Ahmed, Muhammad Akash Waris and Abdullah Noman
+
+This project is licensed under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). The full text is in [LICENSE](LICENSE).
+
+You can use, change and share it. If you share a changed version, or let people use one over a network, you must offer them its source code under the same license.
