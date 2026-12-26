@@ -79,6 +79,14 @@ async def create_peers(client: httpx.AsyncClient, headers: Dict[str, str], n: in
     )
 
 
+async def post_expecting_500(path: str, **kwargs) -> httpx.Response:
+    """The server closes the connection after an internal error, so use a new one."""
+    async with httpx.AsyncClient(base_url=BASE_URL, timeout=10) as c:
+        r = await c.post(path, **kwargs)
+    assert r.status_code == 500
+    return r
+
+
 async def login(client: httpx.AsyncClient, username: str, password="WrongPass@12345"):
     return await client.post(
         "/api/v1/auth/login", json={"username": username, "password": password}
@@ -292,29 +300,29 @@ class TestFailedAuditWrite:
     async def test_device_is_not_created(self, client, admin_headers, db):
         key = wg_pubkey()
         async with broken_audit_log(db, "peer.created"):
-            r = await client.post(
+            await post_expecting_500(
                 "/api/v1/peers/",
                 headers=admin_headers,
                 json={"name": f"audit-{uuid4().hex[:12]}", "public_key": key},
             )
-        assert r.status_code == 500
         found = await db.execute(select(Peer).where(Peer.public_key == key))
         assert found.scalar_one_or_none() is None
         await assert_chain_valid(client, admin_headers)
 
     async def test_device_is_not_suspended(self, client, admin_headers, test_peer, db):
         async with broken_audit_log(db, "peer.suspended"):
-            r = await client.post(
+            await post_expecting_500(
                 f"/api/v1/peers/{test_peer['id']}/suspend", headers=admin_headers
             )
-        assert r.status_code == 500
         r = await client.get(f"/api/v1/peers/{test_peer['id']}", headers=admin_headers)
         assert r.json()["status"] == "active"
 
-    async def test_failed_sign_in_reports_the_error(self, client, admin_headers, db):
+    async def test_failed_sign_in_reports_the_error(self, admin_headers, db):
         async with broken_audit_log(db, "auth.login_failed"):
-            r = await login(client, f"nobody_{uuid4().hex[:12]}")
-        assert r.status_code == 500
+            r = await post_expecting_500(
+                "/api/v1/auth/login",
+                json={"username": f"nobody_{uuid4().hex[:12]}", "password": "WrongPass@12345"},
+            )
         assert "token" not in r.text
 
     async def test_wireguard_is_put_back(self, admin_headers, db, db_sessions, monkeypatch):
