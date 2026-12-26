@@ -77,7 +77,7 @@ A secure, API-driven control plane for managing WireGuard VPN infrastructure. Bu
 | Database | PostgreSQL (async via asyncpg) |
 | Cache | Redis (token blacklist, rate limiting) |
 | ORM | SQLAlchemy 2.0 (async) |
-| Auth | python-jose (JWT), pyotp (TOTP), passlib (bcrypt) |
+| Auth | PyJWT (JWT), pyotp (TOTP), passlib (bcrypt) |
 | Encryption | cryptography (Fernet) |
 | VPN | WireGuard (wg/wg-quick CLI) |
 | Frontend | Bootstrap 5, vanilla JavaScript |

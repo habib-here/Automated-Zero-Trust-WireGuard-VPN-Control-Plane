@@ -26,7 +26,7 @@ This document maps the security architecture implemented in code to the threat m
   - `valid_window=1` allows 30-second clock skew tolerance
 
 ### 1.3 JWT Token Management
-- **Library:** python-jose (JSON Web Encryption/Signing)
+- **Library:** PyJWT (JSON Web Token signing)
 - **Location:** `src/services/auth_service.py`
 - **Access token:** 15-minute lifetime, contains `sub` (user ID) and `role`
 - **Refresh token:** 24-hour lifetime, used only to obtain new access tokens

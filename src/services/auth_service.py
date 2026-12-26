@@ -13,13 +13,13 @@ Security features (from the design sequence diagrams):
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
 from uuid import UUID, uuid4
+import jwt
 import pyotp
 import qrcode
 import qrcode.constants
 import io
 import base64
 
-from jose import jwt, JWTError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -89,7 +89,7 @@ def decode_token(token: str) -> Optional[Dict[str, Any]]:
             algorithms=[settings.jwt_algorithm],
         )
         return payload
-    except JWTError:
+    except jwt.PyJWTError:
         return None
 
 
