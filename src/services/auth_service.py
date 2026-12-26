@@ -55,6 +55,26 @@ def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta]
     return jwt.encode(to_encode, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
+def create_mfa_setup_token(user_id: UUID) -> str:
+    """
+    Create the short-lived token for a user who still has to set up MFA.
+    Security: Has its own type, so it is refused everywhere except the
+    /mfa/setup routes. 15 minutes leaves time to install an authenticator app.
+    """
+    now = datetime.now(timezone.utc)
+    return jwt.encode(
+        {
+            "sub": str(user_id),
+            "exp": now + timedelta(minutes=15),
+            "iat": now,
+            "jti": str(uuid4()),
+            "type": "mfa_setup",
+        },
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+
+
 def create_refresh_token(data: Dict[str, Any]) -> str:
     """
     Create a signed JWT refresh token.
@@ -192,13 +212,18 @@ async def get_user_by_username(db: AsyncSession, username: str) -> Optional[User
     return result.scalar_one_or_none()
 
 
-async def get_user_by_id(db: AsyncSession, user_id: UUID) -> Optional[User]:
+async def get_user_by_id(
+    db: AsyncSession, user_id: UUID, for_update: bool = False
+) -> Optional[User]:
     """
     Fetch a user by UUID.
-    Input: database session, user UUID
+    Input: database session, user UUID, whether to lock the row until commit
     Output: User object or None
     """
-    result = await db.execute(select(User).where(User.id == user_id))
+    query = select(User).where(User.id == user_id)
+    if for_update:
+        query = query.with_for_update()
+    result = await db.execute(query)
     return result.scalar_one_or_none()
 
 
@@ -231,19 +256,34 @@ async def create_user(
 
 # --- MFA Setup ---
 
-async def setup_mfa(db: AsyncSession, user: User) -> Dict[str, str]:
+async def start_mfa_setup(db: AsyncSession, user: User) -> Dict[str, str]:
     """
-    Enable MFA for a user — generates secret and QR code.
+    Start MFA setup — generates and stores a new secret and its QR code.
     Input: db session, user object
     Output: dict with secret and base64 QR code image
-    Security: Secret is encrypted with Fernet before database storage.
+    Security: Secret is encrypted with Fernet before database storage. MFA stays
+    off until confirm_mfa_setup() sees a correct code, so a failed scan can't
+    lock the user out. Calling this again replaces the unconfirmed secret.
     """
     secret = generate_mfa_secret()
     user.mfa_secret_encrypted = encrypt_data(secret)
-    user.mfa_enabled = True
     await db.commit()
     qr_code = get_mfa_qr_code(secret, user.username)
     return {"secret": secret, "qr_code": qr_code}
+
+
+async def confirm_mfa_setup(db: AsyncSession, user: User, code: str) -> bool:
+    """
+    Turn MFA on once the user proves their authenticator app works.
+    Input: db session, user object, 6-digit TOTP code
+    Output: True if the code was correct and MFA is now on
+    """
+    secret = get_decrypted_mfa_secret(user)
+    if not secret or not verify_totp(secret, code):
+        return False
+    user.mfa_enabled = True
+    await db.commit()
+    return True
 
 
 def get_decrypted_mfa_secret(user: User) -> Optional[str]:

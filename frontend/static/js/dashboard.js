@@ -13,6 +13,7 @@
 // ── In-memory state — NOT used for auth (cookies handle that) ────
 let accessToken  = null;   // kept only to decode username/role from JWT payload
 let mfaToken     = null;
+let setupToken   = null;   // first login only: opens the MFA setup step
 let currentUser  = null;   // { username, role }
 
 const API = '/api/v1';
@@ -106,16 +107,13 @@ async function handleLogin() {
       return;
     }
 
-    if (d.mfa_required) {
-      mfaToken = d.mfa_token;
-      document.getElementById('login-step1').classList.add('d-none');
-      document.getElementById('login-step2').classList.remove('d-none');
-      document.getElementById('mfa-code').focus();
+    if (d.mfa_setup_required) {
+      setupToken = d.setup_token;
+      await startSetup();
     } else {
-      // Keep access_token in memory only for user-info decoding — NOT for auth
-      accessToken = d.access_token;
-      extractUser(d.access_token, username);
-      showDashboard();
+      mfaToken = d.mfa_token;
+      showLoginStep('login-step2');
+      document.getElementById('mfa-code').focus();
     }
   } catch {
     showLoginErr('Connection error — is the server running?');
@@ -123,6 +121,83 @@ async function handleLogin() {
     btn.disabled  = false;
     btn.textContent = 'Sign In →';
   }
+}
+
+// Show one part of the login box: password, one-time code or first-time setup
+function showLoginStep(id) {
+  ['login-step1', 'login-step2', 'login-setup'].forEach(step =>
+    document.getElementById(step).classList.toggle('d-none', step !== id));
+}
+
+// First login: MFA is required, so fetch a QR code before the dashboard opens
+async function startSetup() {
+  const res = await fetch(`${API}/auth/mfa/setup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ setup_token: setupToken }),
+  });
+  const d = await res.json();
+  if (!res.ok) {
+    showLoginErr(d.detail || 'Could not start MFA setup.');
+    return;
+  }
+
+  const img = document.createElement('img');
+  img.src = `data:image/png;base64,${d.qr_code}`;
+  img.alt = 'QR code for your authenticator app';
+  document.getElementById('setup-qr').replaceChildren(img);
+  document.getElementById('setup-key').textContent = d.secret.match(/.{1,4}/g).join(' ');
+  showLoginStep('login-setup');
+  document.getElementById('setup-code').focus();
+}
+
+// MFA turns on only after a correct code, so a failed scan can't lock anyone out
+async function handleSetup() {
+  const code = document.getElementById('setup-code').value.trim();
+  clearLoginErr();
+
+  if (!/^\d{6}$/.test(code)) {
+    showLoginErr('Enter the 6-digit code from your authenticator app.');
+    return;
+  }
+
+  const btn = document.getElementById('setup-btn');
+  btn.disabled    = true;
+  btn.textContent = 'Checking…';
+
+  try {
+    const res = await fetch(`${API}/auth/mfa/setup/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',   // receive httpOnly auth cookies from server
+      body: JSON.stringify({ setup_token: setupToken, totp_code: code }),
+    });
+    const d = await res.json();
+
+    if (!res.ok) {
+      showLoginErr(d.detail || 'MFA setup failed.');
+      return;
+    }
+
+    accessToken = d.access_token;   // for user-info decoding only — NOT for auth
+    extractUser(d.access_token, null);
+    clearSetup();
+    showDashboard();
+  } catch {
+    showLoginErr('Connection error.');
+  } finally {
+    btn.disabled    = false;
+    btn.textContent = 'Turn On and Sign In →';
+  }
+}
+
+// Drop the secret from the page once it is no longer needed
+function clearSetup() {
+  setupToken = null;
+  document.getElementById('setup-qr').replaceChildren();
+  document.getElementById('setup-key').textContent = '';
+  document.getElementById('setup-code').value = '';
 }
 
 async function handleMFA() {
@@ -216,14 +291,13 @@ function logout() {
     credentials: 'include',
   }).catch(() => {});
   accessToken = mfaToken = currentUser = null;
-  _mfaSetupData = null;
   _usersData    = [];
   _usersFilter  = 'all';
 
   document.getElementById('dashboard-screen').classList.add('d-none');
   document.getElementById('login-screen').classList.remove('d-none');
-  document.getElementById('login-step1').classList.remove('d-none');
-  document.getElementById('login-step2').classList.add('d-none');
+  showLoginStep('login-step1');
+  clearSetup();
   document.getElementById('login-username').value = '';
   document.getElementById('login-password').value = '';
   document.getElementById('mfa-code').value = '';
@@ -1285,14 +1359,8 @@ async function addUser() {
 }
 
 
-// ── Settings page (MFA setup) ─────────────────────────────────────
-let _mfaSetupData = null;   // { secret, qr_code } cached after setup call
-
+// ── Settings page ─────────────────────────────────────────────────
 async function renderSettings() {
-  // Fetch fresh user data to check if MFA is already on
-  // We use currentUser.role but need live mfa_enabled — re-read from token
-  const mfaOn = currentUser?.mfa_enabled ?? false;
-
   document.getElementById('page-content').innerHTML = `
     <div class="anim">
       <div class="pg-head">
@@ -1306,76 +1374,11 @@ async function renderSettings() {
       <div class="panel" style="max-width:680px">
         <div class="panel-h">
           <span class="panel-title">Multi-Factor Authentication</span>
-          <span id="mfa-status-badge" style="font-size:10px;color:var(--t2)">checking…</span>
+          <span id="mfa-status-badge" style="font-size:10px;color:var(--ok)">enabled</span>
         </div>
         <div class="panel-body">
 
-          <!-- State A: MFA not yet enabled -->
-          <div id="mfa-setup-idle">
-            <div style="color:var(--t1);font-size:11px;line-height:1.8;margin-bottom:16px">
-              Two-factor authentication adds a second layer of security to your account.
-              After setup, you'll need your authenticator app every time you sign in.
-            </div>
-            <div style="display:flex;gap:10px">
-              <button class="btn prim" id="mfa-enable-btn" onclick="startMFASetup()">
-                Enable MFA →
-              </button>
-            </div>
-          </div>
-
-          <!-- State B: QR code displayed (after API call) -->
-          <div id="mfa-setup-qr" class="d-none">
-            <div style="margin-bottom:14px">
-              <div class="sec-lbl">Step 1 — Scan QR Code</div>
-              <div style="color:var(--t1);font-size:11px;line-height:1.7;margin-bottom:12px">
-                Open <strong style="color:var(--t0)">Google Authenticator</strong>,
-                <strong style="color:var(--t0)">Authy</strong>, or any TOTP app
-                and scan the QR code below.
-              </div>
-              <div style="display:flex;align-items:flex-start;gap:24px;flex-wrap:wrap">
-                <div id="mfa-qr-img-wrap"
-                     style="border:1px solid var(--b);padding:12px;background:#fff;display:inline-block">
-                  <!-- QR code img injected by JS -->
-                </div>
-                <div style="flex:1;min-width:200px">
-                  <div style="margin-bottom:14px">
-                    <div class="sec-lbl">Manual Entry Key</div>
-                    <div style="color:var(--t2);font-size:10px;margin-bottom:6px">
-                      Can't scan? Enter this key manually in your app:
-                    </div>
-                    <div id="mfa-secret-txt"
-                         class="code-block"
-                         style="font-size:12px;letter-spacing:.2em;color:var(--t0);user-select:all;cursor:text">
-                      —
-                    </div>
-                  </div>
-                  <div>
-                    <div class="sec-lbl">Issuer</div>
-                    <div class="code-block" style="font-size:10px;color:var(--t1)">WireGuard-VPN-ControlPlane</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--b)">
-              <div class="sec-lbl">Step 2 — Verify Setup</div>
-              <div style="color:var(--t1);font-size:11px;margin-bottom:10px">
-                MFA is now active. On next login you'll be prompted for a 6-digit TOTP code.
-              </div>
-              <div style="background:rgba(74,222,128,.06);border:1px solid rgba(74,222,128,.2);
-                          padding:10px 12px;font-size:10px;color:var(--ok)">
-                ✓ &nbsp;MFA secret saved. Store your manual entry key somewhere safe —
-                this screen won't show it again.
-              </div>
-            </div>
-
-            <div style="margin-top:14px;display:flex;gap:8px">
-              <button class="btn" onclick="dismissMFASetup()">Done</button>
-            </div>
-          </div>
-
-          <!-- State C: MFA already enabled -->
-          <div id="mfa-already-on" class="d-none">
+          <div id="mfa-already-on">
             <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px">
               <span style="color:var(--ok);font-size:20px">✓</span>
               <span style="color:var(--ok);font-size:12px;font-weight:500">MFA is active on this account</span>
@@ -1385,11 +1388,9 @@ async function renderSettings() {
               You'll be prompted for a 6-digit code from your authenticator app on every login.
             </div>
             <div style="margin-top:14px;padding:10px 12px;background:var(--bg2);border:1px solid var(--b);font-size:10px;color:var(--t2)">
-              To reset MFA, contact a super_admin or re-register your account.
+              Lost your authenticator? The README explains how an operator resets MFA for an account.
             </div>
           </div>
-
-          <div id="mfa-setup-err" class="modal-err d-none" style="margin-top:10px"></div>
         </div>
       </div>
 
@@ -1415,91 +1416,6 @@ async function renderSettings() {
         </div>
       </div>
     </div>`;
-
-  // Determine live MFA state — check the JWT payload for mfa hint, or just
-  // try the setup endpoint and see what the server says
-  refreshMFAState();
-}
-
-function refreshMFAState() {
-  const badge   = document.getElementById('mfa-status-badge');
-  const idle    = document.getElementById('mfa-setup-idle');
-  const qr      = document.getElementById('mfa-setup-qr');
-  const already = document.getElementById('mfa-already-on');
-
-  if (!badge || !idle) return;  // page navigated away
-
-  if (_mfaSetupData) {
-    // QR was generated earlier this session — show it again
-    badge.textContent = 'enabled';
-    badge.style.color = 'var(--ok)';
-    _showMFAQR(_mfaSetupData.secret, _mfaSetupData.qr_code);
-    return;
-  }
-
-  // Default: show idle "Enable MFA" state — no API probe (avoids side effects)
-  badge.textContent = 'not configured';
-  badge.style.color = 'var(--t2)';
-  idle.classList.remove('d-none');
-  qr?.classList.add('d-none');
-  already?.classList.add('d-none');
-}
-
-async function startMFASetup() {
-  const btn   = document.getElementById('mfa-enable-btn');
-  const errEl = document.getElementById('mfa-setup-err');
-  if (btn) { btn.disabled = true; btn.textContent = 'Setting up…'; }
-  if (errEl) errEl.classList.add('d-none');
-
-  try {
-    const d = await api('/auth/mfa/setup', 'POST');
-    _mfaSetupData = d;
-    const badge = document.getElementById('mfa-status-badge');
-    if (badge) { badge.textContent = 'enabled'; badge.style.color = 'var(--ok)'; }
-    _showMFAQR(d.secret, d.qr_code);
-  } catch (e) {
-    // 400 "MFA is already enabled" — switch to already-on state
-    if (e.message && e.message.toLowerCase().includes('already enabled')) {
-      const badge   = document.getElementById('mfa-status-badge');
-      const idle    = document.getElementById('mfa-setup-idle');
-      const already = document.getElementById('mfa-already-on');
-      if (badge)   { badge.textContent = 'enabled'; badge.style.color = 'var(--ok)'; }
-      idle?.classList.add('d-none');
-      already?.classList.remove('d-none');
-    } else {
-      if (errEl) { errEl.textContent = e.message; errEl.classList.remove('d-none'); }
-      if (btn) { btn.disabled = false; btn.textContent = 'Enable MFA →'; }
-    }
-  }
-}
-
-function _showMFAQR(secret, qrBase64) {
-  const idle    = document.getElementById('mfa-setup-idle');
-  const qr      = document.getElementById('mfa-setup-qr');
-  const already = document.getElementById('mfa-already-on');
-  const imgWrap = document.getElementById('mfa-qr-img-wrap');
-  const secTxt  = document.getElementById('mfa-secret-txt');
-
-  if (!qr) return;
-
-  idle?.classList.add('d-none');
-  already?.classList.add('d-none');
-  qr.classList.remove('d-none');
-
-  if (imgWrap) {
-    imgWrap.innerHTML = `<img src="data:image/png;base64,${qrBase64}"
-                              alt="MFA QR Code"
-                              style="display:block;width:180px;height:180px;image-rendering:pixelated">`;
-  }
-  if (secTxt) {
-    // Format secret in groups of 4 for readability
-    secTxt.textContent = secret.match(/.{1,4}/g)?.join(' ') || secret;
-  }
-}
-
-function dismissMFASetup() {
-  _mfaSetupData = null;
-  navigate('settings');   // Re-render settings — will show "already enabled" state
 }
 
 
@@ -1599,8 +1515,11 @@ document.addEventListener('keydown', e => {
     if (e.key === 'Enter') {
       const s1 = document.getElementById('login-step1');
       const s2 = document.getElementById('login-step2');
+      const s3 = document.getElementById('login-setup');
+      if (document.getElementById('login-screen').classList.contains('d-none')) return;
       if (s1 && !s1.classList.contains('d-none')) handleLogin();
       else if (s2 && !s2.classList.contains('d-none')) handleMFA();
+      else if (s3 && !s3.classList.contains('d-none')) handleSetup();
     }
     return;
   }

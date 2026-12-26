@@ -24,7 +24,7 @@
 ### 1.1 Login
 | # | Test Case | Expected Result | Pass? |
 |---|-----------|----------------|-------|
-| FR-A01 | Login with valid credentials (no MFA) | 200 OK + `access_token` + `refresh_token` | ☐ |
+| FR-A01 | First login with valid credentials (MFA not set up) | 200 OK + `mfa_setup_required: true` + `setup_token` (no access token yet) | ☐ |
 | FR-A02 | Login with wrong password | 401 Unauthorized + `detail` message | ☐ |
 | FR-A03 | Login with non-existent username | 401 Unauthorized | ☐ |
 | FR-A04 | Login with empty username | 422 Unprocessable Entity | ☐ |
@@ -34,7 +34,7 @@
 
 **How to test via curl:**
 ```bash
-# Valid login (no MFA)
+# Password step: returns setup_token (first login) or mfa_token
 curl -s -X POST http://localhost:8000/api/v1/auth/login \
   -H "Content-Type: application/json" \
   -d '{"username":"admin","password":"your_password"}'
@@ -53,6 +53,9 @@ curl -s -X POST http://localhost:8000/api/v1/auth/login \
 | FR-B03 | Submit correct code with wrong/expired `mfa_token` | 401 Unauthorized | ☐ |
 | FR-B04 | Submit 5-digit code (too short) | 400 / 422 error | ☐ |
 | FR-B05 | Reuse an already-used TOTP code | 401 (TOTP codes are single-use per 30s window) | ☐ |
+| FR-B06 | First login: send `setup_token` to `/auth/mfa/setup`, then a correct code to `/auth/mfa/setup/confirm` | 200 OK + `access_token` + `refresh_token`, MFA is on | ☐ |
+| FR-B07 | First login with a wrong code | 401 Unauthorized, MFA stays off, a new login shows a new QR code | ☐ |
+| FR-B08 | Call any protected endpoint with `setup_token` or `mfa_token` | 401 Unauthorized | ☐ |
 
 ### 1.3 JWT Tokens
 | # | Test Case | Expected Result | Pass? |
@@ -72,10 +75,13 @@ curl -s -X POST http://localhost:8000/api/v1/auth/login \
 | FR-D03 | Use the refresh token after logout | 401 Unauthorized (blacklisted) | ☐ |
 
 ```bash
-# Get token
-TOKEN=$(curl -s -X POST http://localhost:8000/api/v1/auth/login \
+# Get token (password step, then the 6-digit code)
+MFA_TOKEN=$(curl -s -X POST http://localhost:8000/api/v1/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"your_password"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+  -d '{"username":"admin","password":"your_password"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['mfa_token'])")
+TOKEN=$(curl -s -X POST http://localhost:8000/api/v1/auth/mfa/verify \
+  -H "Content-Type: application/json" \
+  -d "{\"mfa_token\":\"$MFA_TOKEN\",\"totp_code\":\"123456\"}" | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
 
 # Logout
 curl -s -X POST http://localhost:8000/api/v1/auth/logout \
@@ -468,7 +474,7 @@ These map to your system design diagram (Docker Compose + service boundaries).
 ```bash
 # Set up
 export BASE="http://localhost:8000/api/v1"
-export TOKEN=""   # fill after login
+export TOKEN=""   # access_token from /auth/mfa/verify
 
 # --- Auth ---
 # Login
@@ -508,7 +514,7 @@ curl -s "$BASE/audit/logs?limit=5" -H "Authorization: Bearer $TOKEN" | python3 -
 |----------|------------|--------|--------|
 | Pre-flight | 8 | | |
 | Auth — Login | 7 | | |
-| Auth — MFA | 5 | | |
+| Auth — MFA | 8 | | |
 | Auth — JWT | 6 | | |
 | Auth — Logout | 3 | | |
 | Peer CRUD | 8 | | |
@@ -532,7 +538,7 @@ curl -s "$BASE/audit/logs?limit=5" -H "Authorization: Bearer $TOKEN" | python3 -
 | UI — WireGuard | 6 | | |
 | UI — Audit | 8 | | |
 | Architecture | 12 | | |
-| **TOTAL** | **185** | | |
+| **TOTAL** | **188** | | |
 
 ---
 

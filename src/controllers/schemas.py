@@ -58,6 +58,18 @@ class MFAPendingResponse(BaseModel):
     message: str = "Please provide your TOTP code"
 
 
+class MFASetupRequiredResponse(BaseModel):
+    """Returned after password verification when the user has no MFA yet."""
+    mfa_setup_required: bool = True
+    setup_token: str = Field(description="Temporary token for the MFA setup step")
+    message: str = "Set up an authenticator app to finish signing in"
+
+
+class MFASetupRequest(BaseModel):
+    """Start MFA setup during login."""
+    setup_token: str = Field(..., description="Temporary token from login")
+
+
 class RefreshRequest(BaseModel):
     """Token refresh request."""
     refresh_token: str
@@ -86,6 +98,11 @@ class UserResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class MFASetupConfirmRequest(MFASetupRequest):
+    """Finish MFA setup with the first code from the authenticator app."""
+    totp_code: str = Field(..., pattern=r"^[0-9]{6}$")
 
 
 class MFASetupResponse(BaseModel):

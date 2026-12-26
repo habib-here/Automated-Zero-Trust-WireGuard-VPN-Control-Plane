@@ -40,7 +40,7 @@ async def get_current_user(
     Security checks (both modes):
       1. Token signature is valid
       2. Token is not expired
-      3. Token type is 'access' and the MFA step (if enabled) is complete
+      3. Token type is 'access' and it was issued after a correct one-time code
       4. Token is not blacklisted (logged out)
       5. User exists and is active
       6. Account is not locked
@@ -68,9 +68,9 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Must be a full access token. The token issued after the password step
-    # carries mfa_pending and is only valid at /api/v1/auth/mfa/verify.
-    if payload.get("type") != "access" or payload.get("mfa_pending"):
+    # Must be a full access token. Only sign-ins that passed a one-time code
+    # carry the mfa claim. The tokens issued after the password step don't.
+    if payload.get("type") != "access" or not payload.get("mfa"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token type",

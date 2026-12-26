@@ -16,10 +16,14 @@ This document maps the security architecture implemented in code to the threat m
 ### 1.2 Two-Factor Authentication (MFA)
 - **Algorithm:** TOTP (RFC 6238) via pyotp
 - **Location:** `src/services/auth_service.py` → `verify_totp()`, `generate_mfa_secret()`
+- **Required for every account:** No account gets a session from a password alone
 - **Flow:** Login is a two-step process:
   1. Username + password → returns temporary MFA token (5-minute TTL)
   2. MFA token + 6-digit TOTP code → returns access + refresh JWT tokens
+- **First login:** An account without MFA gets a temporary setup token (15-minute TTL) in step 1. It opens only `/mfa/setup` (returns the secret and QR code) and `/mfa/setup/confirm`. A correct first code turns MFA on and completes the login
+- **Enforcement:** Access and refresh tokens carry an `mfa` claim that is only added after a correct code. `get_current_user()` and `/refresh` refuse tokens without it
 - **Protections:**
+  - MFA turns on only after a correct code, so a failed QR scan can't lock a user out
   - MFA secret is encrypted at rest using Fernet (AES-128-CBC) before database storage
   - Maximum 3 TOTP attempts per login session (tracked in Redis)
   - 5-minute window for MFA completion, enforced via JWT expiry on MFA token
@@ -28,7 +32,7 @@ This document maps the security architecture implemented in code to the threat m
 ### 1.3 JWT Token Management
 - **Library:** PyJWT (JSON Web Token signing)
 - **Location:** `src/services/auth_service.py`
-- **Access token:** 15-minute lifetime, contains `sub` (user ID) and `role`
+- **Access token:** 15-minute lifetime, contains `sub` (user ID), `role` and `mfa`
 - **Refresh token:** 24-hour lifetime, used only to obtain new access tokens
 - **Blacklisting:** On logout, the access token is added to Redis with TTL matching its remaining lifetime. Every authenticated request checks the blacklist.
 
@@ -189,6 +193,6 @@ Before deploying to production:
 - [ ] Set Redis `requirepass` and bind to localhost
 - [ ] Apply append-only database rules on `audit_logs` table
 - [ ] Change default admin password immediately after first login
-- [ ] Enable MFA for all administrator accounts
+- [ ] Log in as `admin` right after the first start, so nobody else can set up its MFA
 - [ ] Review CORS origins — remove localhost in production
 - [ ] Disable Swagger UI (`docs_url=None`, `redoc_url=None`)

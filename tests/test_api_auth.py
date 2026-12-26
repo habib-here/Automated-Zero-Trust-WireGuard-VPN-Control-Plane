@@ -3,6 +3,7 @@ Integration tests for authentication endpoints.
 
 Covers:
 - POST /api/v1/auth/login (valid, invalid creds, SQL injection)
+- POST /api/v1/auth/mfa/setup and /mfa/setup/confirm (required first-time setup)
 - POST /api/v1/auth/mfa/verify (MFA token flow, invalid codes)
 - POST /api/v1/auth/refresh (valid/invalid refresh tokens)
 - POST /api/v1/auth/logout (token blacklisting)
@@ -20,7 +21,7 @@ from uuid import uuid4
 from datetime import datetime, timedelta
 from typing import Dict, Tuple
 
-from tests.conftest import wg_pubkey
+from tests.conftest import sign_in, wg_pubkey
 
 pytestmark = pytest.mark.api
 
@@ -30,8 +31,10 @@ _ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "Admin@SecureVPN2026!")
 class TestLogin:
     """Login endpoint tests (POST /api/v1/auth/login)."""
 
-    async def test_login_valid_admin(self, client: httpx.AsyncClient):
-        """Successful login returns access_token and refresh_token."""
+    async def test_login_valid_admin(
+        self, client: httpx.AsyncClient, admin_totp_secret: str
+    ):
+        """The default admin gets no session from the password alone."""
         response = await client.post(
             "/api/v1/auth/login",
             json={
@@ -42,11 +45,16 @@ class TestLogin:
 
         assert response.status_code == 200
         data = response.json()
-        assert "access_token" in data
-        assert "refresh_token" in data
-        assert data["token_type"] == "bearer"
-        assert data["expires_in"] > 0
-        assert not data.get("mfa_required")  # No MFA on default admin
+        assert data["mfa_required"] is True
+        assert "access_token" not in data
+        assert not response.cookies
+
+        # Password and one-time code together return the tokens
+        tokens, _ = await sign_in("admin", _ADMIN_PASSWORD, admin_totp_secret)
+        assert tokens["access_token"]
+        assert tokens["refresh_token"]
+        assert tokens["token_type"] == "bearer"
+        assert tokens["expires_in"] > 0
 
     async def test_login_wrong_password(self, client: httpx.AsyncClient):
         """Wrong password returns 401 with generic message."""
@@ -159,6 +167,176 @@ class TestMFA:
         assert response.status_code == 401
 
 
+async def assert_all_routes_refuse(client: httpx.AsyncClient, headers: Dict[str, str]):
+    """Every protected route answers 401 with the client's cookies and these headers."""
+    requests = [
+        ("GET", "/api/v1/peers/", None),
+        ("GET", "/api/v1/peers/ipam/stats", None),
+        (
+            "POST",
+            "/api/v1/peers/",
+            {"name": f"pending-{uuid4().hex[:8]}", "public_key": wg_pubkey()},
+        ),
+        ("GET", "/api/v1/auth/users", None),
+        ("POST", "/api/v1/auth/logout", None),
+        ("GET", "/api/v1/audit/logs", None),
+        ("GET", "/api/v1/audit/verify", None),
+        ("GET", "/api/v1/wireguard/status", None),
+    ]
+    statuses = {}
+    for method, path, body in requests:
+        response = await client.request(method, path, headers=headers, json=body)
+        statuses[f"{method} {path}"] = response.status_code
+    assert statuses == {route: 401 for route in statuses}
+
+
+class TestRequiredMFASetup:
+    """Accounts without MFA can sign in only far enough to set it up."""
+
+    @pytest_asyncio.fixture
+    async def new_user(
+        self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
+    ) -> Dict[str, str]:
+        """
+        A super_admin with no MFA, as every existing account without it looks.
+        super_admin passes every role check, so only the token can be refused.
+        """
+        username = f"setup_{uuid4().hex[:8]}"
+        credentials = {"username": username, "password": "SetupUser@Secure99!"}
+        response = await client.post(
+            "/api/v1/auth/register",
+            headers=admin_headers,
+            json={
+                **credentials,
+                "email": f"{username}@example.com",
+                "role": "super_admin",
+            },
+        )
+        assert response.status_code == 201, response.text
+        assert response.json()["mfa_enabled"] is False
+        return credentials
+
+    async def _password_step(self, client: httpx.AsyncClient, credentials) -> str:
+        """Password step for a user without MFA. Returns the setup token."""
+        response = await client.post("/api/v1/auth/login", json=credentials)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["mfa_setup_required"] is True
+        assert "access_token" not in data
+        assert "refresh_token" not in data
+        assert not response.cookies
+        return data["setup_token"]
+
+    @pytest.mark.parametrize("transport", ["bearer", "cookie"])
+    async def test_refused_before_setup(
+        self, client: httpx.AsyncClient, new_user: Dict[str, str], transport: str
+    ):
+        """The setup token opens no protected route, before or after the QR code."""
+        setup_token = await self._password_step(client, new_user)
+        response = await client.post(
+            "/api/v1/auth/mfa/setup", json={"setup_token": setup_token}
+        )
+        assert response.status_code == 200, response.text
+
+        headers = {}
+        if transport == "bearer":
+            headers["Authorization"] = f"Bearer {setup_token}"
+        else:
+            client.cookies.set("access_token", setup_token)
+        await assert_all_routes_refuse(client, headers)
+
+        response = await client.post(
+            "/api/v1/auth/refresh", json={"refresh_token": setup_token}
+        )
+        assert response.status_code == 401
+        response = await client.post(
+            "/api/v1/auth/mfa/verify",
+            json={"mfa_token": setup_token, "totp_code": "000000"},
+        )
+        assert response.status_code == 401
+
+    async def test_works_after_setup(
+        self, client: httpx.AsyncClient, new_user: Dict[str, str]
+    ):
+        """A correct first code signs the user in, and later logins ask for a code."""
+        tokens, totp_secret = await sign_in(**new_user)
+        headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+        response = await client.get("/api/v1/auth/users", headers=headers)
+        assert response.status_code == 200
+        user = next(
+            u for u in response.json() if u["username"] == new_user["username"]
+        )
+        assert user["mfa_enabled"] is True
+
+        response = await client.post(
+            "/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+        )
+        assert response.status_code == 200
+        client.cookies.clear()
+
+        response = await client.post("/api/v1/auth/login", json=new_user)
+        assert response.json()["mfa_required"] is True
+        again, _ = await sign_in(**new_user, totp_secret=totp_secret)
+        assert again["access_token"]
+
+    async def test_wrong_first_code_leaves_mfa_off(
+        self, client: httpx.AsyncClient, new_user: Dict[str, str]
+    ):
+        """A wrong first code gives no session and doesn't lock the user out."""
+        setup_token = await self._password_step(client, new_user)
+        await client.post("/api/v1/auth/mfa/setup", json={"setup_token": setup_token})
+        # A code from another secret, as after a scan that went wrong
+        for _ in range(4):
+            response = await client.post(
+                "/api/v1/auth/mfa/setup/confirm",
+                json={
+                    "setup_token": setup_token,
+                    "totp_code": pyotp.TOTP(pyotp.random_base32()).now(),
+                },
+            )
+            assert response.status_code == 401
+            assert not response.cookies
+
+        # The user can start again with a new QR code
+        await self._password_step(client, new_user)
+        tokens, _ = await sign_in(**new_user)
+        assert tokens["access_token"]
+
+    async def test_confirm_needs_setup_first(
+        self, client: httpx.AsyncClient, new_user: Dict[str, str]
+    ):
+        """No code is accepted before a secret exists."""
+        setup_token = await self._password_step(client, new_user)
+        response = await client.post(
+            "/api/v1/auth/mfa/setup/confirm",
+            json={"setup_token": setup_token, "totp_code": "000000"},
+        )
+        assert response.status_code == 401
+
+    async def test_setup_token_is_useless_after_setup(
+        self, client: httpx.AsyncClient, new_user: Dict[str, str]
+    ):
+        """An old setup token can't replace the secret of a finished setup."""
+        setup_token = await self._password_step(client, new_user)
+        await sign_in(**new_user)
+
+        response = await client.post(
+            "/api/v1/auth/mfa/setup", json={"setup_token": setup_token}
+        )
+        assert response.status_code == 400
+        assert "already enabled" in response.json()["detail"]
+
+    async def test_other_tokens_cannot_start_setup(
+        self, client: httpx.AsyncClient, admin_token: str
+    ):
+        """Only the setup token from login opens the setup routes."""
+        for token in (admin_token, "invalid.token.here"):
+            response = await client.post(
+                "/api/v1/auth/mfa/setup", json={"setup_token": token}
+            )
+            assert response.status_code == 401
+
+
 class TestMFAPendingToken:
     """The token issued after the password step may only be used at /mfa/verify."""
 
@@ -185,16 +363,7 @@ class TestMFAPendingToken:
         )
         assert response.status_code == 201, response.text
 
-        response = await client.post("/api/v1/auth/login", json=credentials)
-        assert response.status_code == 200, response.text
-        headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
-
-        response = await client.post("/api/v1/auth/mfa/setup", headers=headers)
-        assert response.status_code == 200, response.text
-        totp_secret = response.json()["secret"]
-
-        # Drop the cookies from the login above so only the pending token is in play
-        client.cookies.clear()
+        _, totp_secret = await sign_in(**credentials)
 
         response = await client.post("/api/v1/auth/login", json=credentials)
         assert response.status_code == 200, response.text
@@ -217,27 +386,7 @@ class TestMFAPendingToken:
         else:
             client.cookies.set("access_token", mfa_token)
 
-        requests = [
-            ("GET", "/api/v1/peers/", None),
-            ("GET", "/api/v1/peers/ipam/stats", None),
-            (
-                "POST",
-                "/api/v1/peers/",
-                {"name": f"pending-{uuid4().hex[:8]}", "public_key": wg_pubkey()},
-            ),
-            ("GET", "/api/v1/auth/users", None),
-            ("POST", "/api/v1/auth/mfa/setup", None),
-            ("POST", "/api/v1/auth/logout", None),
-            ("GET", "/api/v1/audit/logs", None),
-            ("GET", "/api/v1/audit/verify", None),
-            ("GET", "/api/v1/wireguard/status", None),
-        ]
-        statuses = {}
-        for method, path, body in requests:
-            response = await client.request(method, path, headers=headers, json=body)
-            statuses[f"{method} {path}"] = response.status_code
-
-        assert statuses == {route: 401 for route in statuses}
+        await assert_all_routes_refuse(client, headers)
 
     async def test_pending_token_rejected_by_refresh(
         self, client: httpx.AsyncClient, mfa_login: Tuple[str, str]
@@ -341,19 +490,13 @@ class TestJWT:
 class TestRefresh:
     """Token refresh endpoint tests (POST /api/v1/auth/refresh)."""
 
-    async def test_refresh_valid_token(self, client: httpx.AsyncClient):
+    async def test_refresh_valid_token(
+        self, client: httpx.AsyncClient, admin_totp_secret: str
+    ):
         """Valid refresh token returns new access token."""
         # Login first
-        login_response = await client.post(
-            "/api/v1/auth/login",
-            json={
-                "username": "admin",
-                "password": _ADMIN_PASSWORD,
-            },
-        )
-
-        login_data = login_response.json()
-        refresh_token = login_data["refresh_token"]
+        tokens, _ = await sign_in("admin", _ADMIN_PASSWORD, admin_totp_secret)
+        refresh_token = tokens["refresh_token"]
 
         # Refresh the token
         response = await client.post(
@@ -393,19 +536,17 @@ class TestRefresh:
 class TestLogout:
     """Logout endpoint tests (POST /api/v1/auth/logout)."""
 
-    async def test_logout_valid_token(self, client: httpx.AsyncClient):
+    async def test_logout_valid_token(
+        self, client: httpx.AsyncClient, admin_totp_secret: str
+    ):
         """Logout with valid token returns 200 and blacklists token.
 
         Uses a FRESH login token — never the shared session admin_token,
         otherwise logout would blacklist it and break all subsequent tests.
         """
         # Login fresh to get a disposable token
-        login = await client.post(
-            "/api/v1/auth/login",
-            json={"username": "admin", "password": _ADMIN_PASSWORD},
-        )
-        assert login.status_code == 200
-        fresh_token = login.json()["access_token"]
+        tokens, _ = await sign_in("admin", _ADMIN_PASSWORD, admin_totp_secret)
+        fresh_token = tokens["access_token"]
         fresh_headers = {"Authorization": f"Bearer {fresh_token}"}
 
         response = await client.post(
@@ -418,19 +559,12 @@ class TestLogout:
         assert "Successfully logged out" in data["message"]
 
     async def test_logout_reuse_token_after_logout(
-        self, client: httpx.AsyncClient
+        self, client: httpx.AsyncClient, admin_totp_secret: str
     ):
         """Using token after logout returns 401 (token blacklisted)."""
         # Login
-        login_response = await client.post(
-            "/api/v1/auth/login",
-            json={
-                "username": "admin",
-                "password": _ADMIN_PASSWORD,
-            },
-        )
-
-        token = login_response.json()["access_token"]
+        tokens, _ = await sign_in("admin", _ADMIN_PASSWORD, admin_totp_secret)
+        token = tokens["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
 
         # Logout
