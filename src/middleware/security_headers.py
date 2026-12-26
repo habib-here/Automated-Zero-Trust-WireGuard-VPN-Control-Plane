@@ -20,7 +20,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """
     Adds security headers to all HTTP responses.
     These headers defend against common web attacks (XSS, clickjacking,
-    MIME confusion, etc.) as required by the assignment.
+    MIME confusion, etc.).
     """
 
     async def dispatch(self, request: Request, call_next) -> Response:

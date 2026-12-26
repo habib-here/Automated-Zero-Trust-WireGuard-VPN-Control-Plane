@@ -1,6 +1,6 @@
 # Zero-Trust WireGuard VPN Control Plane
 ## Test Checklist — FR · NFR · Design Compliance
-> CY-4001 Secure Software Design · Assignment 3 · FAST-NUCES
+> Open source project by Habib Ahmed, Muhammad Akash Waris and Abdullah Noman (VulnFox)
 
 ---
 
@@ -536,4 +536,4 @@ curl -s "$BASE/audit/logs?limit=5" -H "Authorization: Bearer $TOKEN" | python3 -
 
 ---
 
-*Generated for CY-4001 Assignment 3 · Zero-Trust WireGuard VPN Control Plane*
+*Zero-Trust WireGuard VPN Control Plane*

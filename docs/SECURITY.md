@@ -1,9 +1,8 @@
 # Security Design Document
 
 **Zero-Trust WireGuard VPN Control Plane**
-**CY-4001: Secure Software Design — Assignment 3**
 
-This document maps the security architecture implemented in code to the threat model and UMLsec design from Assignment 2.
+This document maps the security architecture implemented in code to the threat model and UMLsec design.
 
 ---
 
@@ -42,7 +41,7 @@ This document maps the security architecture implemented in code to the threat m
   | `access_token` | `httpOnly`, `SameSite=strict`, `Secure` (production), 15-min TTL | Authenticated API requests |
   | `refresh_token` | `httpOnly`, `SameSite=strict`, `Secure` (production), 24-hour TTL | Silent token renewal |
 
-- **Why httpOnly:** JavaScript cannot read httpOnly cookies — even if XSS executes in the browser, the attacker cannot exfiltrate the token. This directly mitigates the XSS token theft threat from Assignment 2 §5.2 / §7.
+- **Why httpOnly:** JavaScript cannot read httpOnly cookies — even if XSS executes in the browser, the attacker cannot exfiltrate the token. This directly mitigates the XSS token theft threat in the security design (§5.2 / §7).
 - **SameSite=strict:** Cookies are never sent on cross-site requests, eliminating CSRF risk without a separate CSRF token.
 - **Secure flag:** Set to `True` when `APP_ENV=production` — cookies are only transmitted over HTTPS. In development (HTTP), the flag is omitted so local testing works without TLS.
 - **Dual-mode authentication:** `src/middleware/auth_middleware.py` checks the `access_token` cookie first. If absent, it falls back to the `Authorization: Bearer` header — this preserves backward compatibility with API clients and integration tests that use Bearer tokens directly.
@@ -161,7 +160,7 @@ This document maps the security architecture implemented in code to the threat m
 
 ---
 
-## 7. Threat Mitigations (from Assignment 2 Misuse Cases)
+## 7. Threat Mitigations (from the Design Misuse Cases)
 
 | Threat | Mitigation | Code Location |
 |--------|------------|---------------|

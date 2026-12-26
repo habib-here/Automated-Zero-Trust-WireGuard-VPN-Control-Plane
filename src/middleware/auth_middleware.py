@@ -2,7 +2,7 @@
 Authentication & Authorization Middleware — JWT verification and RBAC enforcement.
 
 Security features:
-- Extracts JWT from httpOnly cookie (primary — browser sessions, A2 XSS threat model)
+- Extracts JWT from httpOnly cookie (primary — browser sessions, XSS threat model)
 - Falls back to Authorization: Bearer header (API clients, tests, curl)
 - Checks token blacklist in Redis (for logged-out tokens)
 - Enforces role-based access control (super_admin > admin > viewer)
@@ -21,7 +21,7 @@ from src.services.auth_service import decode_token, get_user_by_id
 from src.services.redis_service import is_token_blacklisted
 
 # Optional bearer extractor — auto_error=False so a missing header doesn't
-# immediately 401; cookie-based auth is the primary path (A2 design §5.2).
+# immediately 401; cookie-based auth is the primary path (design §5.2).
 _bearer = HTTPBearer(auto_error=False)
 
 
@@ -34,7 +34,7 @@ async def get_current_user(
     Dual-mode authentication: httpOnly cookie (browser) OR Authorization: Bearer (API).
 
     Priority:
-      1. access_token httpOnly cookie  ← browser sessions (XSS-safe, A2 §5.2 / §7)
+      1. access_token httpOnly cookie  ← browser sessions (XSS-safe, design §5.2 / §7)
       2. Authorization: Bearer header  ← API clients, automated tests, curl
 
     Security checks (both modes):

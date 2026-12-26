@@ -8,7 +8,7 @@ Security features:
 - IP address linked via foreign key to prevent orphaned allocations
 - All state changes logged to tamper-proof audit trail
 
-Peer Lifecycle States (from A2 Statechart):
+Peer Lifecycle States (from the design statechart):
   pending_validation -> ip_assigned -> active -> suspended -> revoked -> archived
                      -> rejected (terminal)
   active -> key_rotation_pending -> active
@@ -25,7 +25,7 @@ from src.models.database import Base
 
 class PeerStatus(str, enum.Enum):
     """
-    Peer lifecycle states matching the UMLsec statechart from Assignment 2.
+    Peer lifecycle states matching the UMLsec design statechart.
     Each transition has specific security checks enforced in the service layer.
     """
     PENDING_VALIDATION = "pending_validation"

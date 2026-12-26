@@ -1,13 +1,8 @@
 # Zero-Trust WireGuard VPN Control Plane
 
-**CY-4001: Secure Software Design — Assignment 3: Secure Implementation**
+**An open source project by Habib Ahmed, Muhammad Akash Waris and Abdullah Noman, the founders of VulnFox.**
 
 A secure, API-driven control plane for managing WireGuard VPN infrastructure. Built with Python/FastAPI, this system replaces manual network setups with an automated pipeline for user provisioning, IP management, and real-time server synchronization — all enforced by a zero-trust security model.
-
-**Group Members:**
-- Habib Ahmed (23i-2078)
-- Muhammad Akash Waris (23i-2110)
-- Abdullah Noman (23i-2012)
 
 ---
 
@@ -250,9 +245,9 @@ docker-compose up -d
 
 ---
 
-## Mapping to Assignment 2 Design
+## Design Requirements and Implementation
 
-| A2 Requirement | Implementation |
+| Requirement | Implementation |
 |----------------|----------------|
 | FR1/NFR1 — Login + encryption | TLS + bcrypt + account lockout |
 | FR2/NFR2 — MFA with timeout | TOTP with 5-min window, 3 attempts |
@@ -268,10 +263,3 @@ docker-compose up -d
 | FR12/NFR12 — Security scanning | SAST pipeline ready (see docs) |
 | FR13/NFR13 — RBAC | Role-based middleware on every route |
 | FR14/NFR14 — Rate limiting | SlowAPI + Redis rate limiter |
-
----
-
-## License
-
-This project was developed for CY-4001 Secure Software Design at FAST-NUCES.
-For academic use only.

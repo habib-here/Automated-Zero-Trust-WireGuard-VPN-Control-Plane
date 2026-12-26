@@ -1,7 +1,7 @@
 """
 WireGuard Sync Service — Executes real wg/wg-quick commands on the server.
 
-Security features (from A2 NFR6/NFR7):
+Security features (from NFR6/NFR7):
 - All wg commands executed via subprocess with strict input validation
 - Shell injection prevented by using argument lists (not shell=True)
 - Config changes are atomic — rollback on failure

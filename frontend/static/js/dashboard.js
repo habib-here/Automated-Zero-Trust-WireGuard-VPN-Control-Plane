@@ -1,6 +1,6 @@
 /* ═══════════════════════════════════════════════════════════════════
    Zero-Trust WireGuard VPN Control Plane — SPA Frontend
-   Security: JWT stored in httpOnly, SameSite=strict cookies (A2 §5.2 / §7).
+   Security: JWT stored in httpOnly, SameSite=strict cookies (design §5.2 / §7).
      - Browser sends cookies automatically on every same-origin request.
      - JavaScript cannot read httpOnly cookies → XSS cannot steal tokens.
      - accessToken kept in memory ONLY for decoding user info (username/role)
@@ -20,7 +20,7 @@ const API = '/api/v1';
 // ── API helper ──────────────────────────────────────────────────
 // credentials: 'include' tells the browser to send the httpOnly auth cookie
 // automatically.  We never put the token in an Authorization header here —
-// the cookie is the sole auth mechanism for browser sessions (A2 §5.2).
+// the cookie is the sole auth mechanism for browser sessions (design §5.2).
 async function api(path, method = 'GET', body = null) {
   const hdrs = { 'Content-Type': 'application/json' };
   const opts = { method, headers: hdrs, credentials: 'include' };

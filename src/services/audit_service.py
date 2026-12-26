@@ -1,7 +1,7 @@
 """
 Audit Logging Service — Tamper-proof, hash-chained event logging.
 
-Security features (from A2 NFR10/NFR11):
+Security features (from NFR10/NFR11):
 - Every entry is signed with HMAC-SHA256
 - Hash chain: each entry includes the hash of the previous entry
 - Append-only: service never issues UPDATE or DELETE on audit_logs

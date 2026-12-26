@@ -1,7 +1,7 @@
 """
 IPAM Service — Deterministic IP Address Management with database locking.
 
-Security features (from A2 NFR5):
+Security features (from NFR5):
 - SELECT ... FOR UPDATE locks the IP row during allocation
 - Prevents race conditions where two peers get the same IP
 - IP release includes a cooldown period before reuse

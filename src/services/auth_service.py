@@ -1,7 +1,7 @@
 """
 Authentication Service — JWT token management, MFA/TOTP, account lockout.
 
-Security features (from A2 sequence diagrams):
+Security features (from the design sequence diagrams):
 - JWT access tokens with 15-minute expiry (NFR3)
 - Refresh tokens for session continuity without re-auth
 - TOTP-based MFA using pyotp (NFR2: 5-min window, 3 attempts)

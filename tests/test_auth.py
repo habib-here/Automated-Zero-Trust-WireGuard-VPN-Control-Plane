@@ -3,7 +3,7 @@ Unit Tests for Authentication Service.
 
 Tests JWT token creation/verification, password hashing, HMAC signing,
 and MFA TOTP code generation. Validates that the authentication layer
-enforces the security requirements from Assignment 2.
+enforces the security requirements of the design.
 """
 
 import pytest

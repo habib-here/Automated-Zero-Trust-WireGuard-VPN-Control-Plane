@@ -1,7 +1,7 @@
 """
 Peer Management Service — CRUD operations with lifecycle state machine.
 
-Security features (from A2 design):
+Security features (from the security design):
 - Public key format validation before any database operation
 - State machine enforces valid transitions only
 - IP allocation is atomic with peer creation (same transaction)
@@ -27,7 +27,7 @@ from src.models.audit_log import AuditSeverity
 from config.security_config import settings
 
 
-# Valid state transitions from the A2 statechart
+# Valid state transitions from the design statechart
 VALID_TRANSITIONS = {
     PeerStatus.PENDING_VALIDATION: [PeerStatus.IP_ASSIGNED, PeerStatus.REJECTED],
     PeerStatus.IP_ASSIGNED: [PeerStatus.ACTIVE],

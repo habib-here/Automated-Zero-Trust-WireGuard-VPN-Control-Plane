@@ -8,7 +8,7 @@ Security features:
 - Token blacklisting on logout
 - Generic error messages — no username enumeration
 - All auth events logged to audit trail
-- httpOnly + Secure + SameSite=strict cookies (A2 §5.2 / §7 — XSS mitigation)
+- httpOnly + Secure + SameSite=strict cookies (design §5.2 / §7 — XSS mitigation)
   Tokens are locked in cookies inaccessible to JavaScript; browser sends them
   automatically on same-origin requests.  Bearer header still accepted for
   API clients and automated tests (see auth_middleware.py).
@@ -69,7 +69,7 @@ def _set_auth_cookies(response: Response, access_token: str, refresh_token: str)
     """
     Attach JWT tokens as httpOnly, SameSite=strict cookies to the response.
 
-    Security properties (A2 §5.2 / §7):
+    Security properties (design §5.2 / §7):
     - httponly=True   → JavaScript cannot read the cookie (blocks XSS token theft)
     - samesite=strict → Cookie not sent on cross-site requests (blocks CSRF)
     - secure=True     → Cookie only sent over HTTPS (production only)

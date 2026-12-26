@@ -1,7 +1,7 @@
 """
 Audit Log Model — Tamper-proof, append-only security event log.
 
-Security features (from A2 NFR10/NFR11):
+Security features (from NFR10/NFR11):
 - Append-only: No UPDATE or DELETE operations allowed at application level
 - Each entry is signed with HMAC-SHA256 for tamper detection
 - Previous entry's hash is chained (blockchain-style) for integrity
