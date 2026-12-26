@@ -45,6 +45,20 @@ class TestPasswordHashing:
         hash2 = hash_password(password)
         assert hash1 != hash2  # bcrypt uses random salts
 
+    @pytest.mark.parametrize("password", ["LongP@ss1" * 12, "Pässwörd1!" * 8])
+    def test_password_over_72_bytes(self, password):
+        """Passwords longer than bcrypt reads still hash and verify."""
+        hashed = hash_password(password)
+        assert verify_password(password, hashed) is True
+        assert verify_password("x" + password, hashed) is False
+
+    def test_hash_from_bcrypt_4_still_verifies(self):
+        """Hashes stored before the bcrypt 5 upgrade keep working."""
+        # Made with passlib 1.7.4 and bcrypt 4.0.1
+        hashed = "$2b$12$ONfgD2GK9cemk2c6YBQALexj6.fKjgwAeYP9O9.J7B7Yppznl.hNe"
+        assert verify_password("x" * 100, hashed) is True
+        assert verify_password("wrong" * 20, hashed) is False
+
 
 class TestEncryption:
     """Tests for Fernet symmetric encryption (data at rest)."""

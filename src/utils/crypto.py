@@ -20,6 +20,16 @@ from config.security_config import settings
 # Cost factor auto-adjusts; passlib handles versioning
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
+# bcrypt only reads the first 72 bytes of a password. bcrypt 5 raises an error
+# on longer input where older versions cut it, so cut it here to keep existing
+# long passwords working.
+BCRYPT_MAX_BYTES = 72
+
+
+def _bcrypt_input(plain_password: str) -> bytes:
+    """Encode a password and keep the part that bcrypt uses."""
+    return plain_password.encode("utf-8")[:BCRYPT_MAX_BYTES]
+
 
 def hash_password(plain_password: str) -> str:
     """
@@ -28,7 +38,7 @@ def hash_password(plain_password: str) -> str:
     Output: bcrypt hash string (includes salt)
     Security: bcrypt is intentionally slow to resist brute-force attacks.
     """
-    return pwd_context.hash(plain_password)
+    return pwd_context.hash(_bcrypt_input(plain_password))
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -38,7 +48,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     Output: True if match, False otherwise
     Security: Constant-time comparison prevents timing attacks.
     """
-    return pwd_context.verify(plain_password, hashed_password)
+    return pwd_context.verify(_bcrypt_input(plain_password), hashed_password)
 
 
 # --- Fernet Encryption (Data at Rest) ---
