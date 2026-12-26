@@ -6,9 +6,11 @@ Security: CORS restricted, rate limiting enabled, security headers applied,
 database and Redis initialized on startup, graceful shutdown on termination.
 """
 
+import asyncio
 import sys
 import os
 import logging
+from pathlib import Path
 
 # Add project root to Python path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -25,6 +27,7 @@ from slowapi.errors import RateLimitExceeded
 
 from config.security_config import settings
 from src.models.database import init_db, engine
+from src.services.audit_checkpoint import Checkpointer
 from src.services.redis_service import init_redis, close_redis
 from src.services.ipam_service import initialize_ip_pool
 from src.services.wireguard_service import init_wg_interface
@@ -113,11 +116,20 @@ async def lifespan(app: FastAPI):
             await session.commit()
             logger.info("Default super_admin created (username: admin) — set ADMIN_PASSWORD env var to override default")
 
+    # Keep signed checkpoints of the audit log outside the database
+    checkpointer = Checkpointer(async_session_factory, Path(settings.audit_checkpoint_file))
+    checkpoint_task = asyncio.create_task(checkpointer.run_forever())
+
     logger.info(f"Control Plane ready on {settings.app_host}:{settings.app_port}")
     yield
 
     # Shutdown
     logger.info("Shutting down...")
+    checkpoint_task.cancel()
+    try:
+        await checkpointer.finish()
+    except Exception as e:
+        logger.error(f"No final audit checkpoint: {type(e).__name__}: {e}")
     await close_redis()
     await engine.dispose()
     logger.info("Shutdown complete")

@@ -27,6 +27,9 @@ venv/
 *.swo
 *~
 
+# Audit log checkpoints
+data/
+
 # Logs
 logs/
 *.log

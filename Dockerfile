@@ -26,8 +26,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application code
 COPY . .
 
-# Create logs directory and assign ownership
-RUN mkdir -p logs && chown -R vpnctl:vpnctl /app
+# Create the directories the app writes to and assign ownership
+RUN mkdir -p logs data && chown -R vpnctl:vpnctl /app
 
 EXPOSE 8000
 

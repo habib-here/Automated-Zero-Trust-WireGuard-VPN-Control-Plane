@@ -10,6 +10,7 @@ Security features:
 
 import hmac
 import hashlib
+from typing import Optional
 from passlib.context import CryptContext
 from cryptography.fernet import Fernet
 from config.security_config import settings
@@ -88,26 +89,26 @@ def decrypt_data(ciphertext: str) -> str:
 
 
 # --- HMAC Signing (Audit Logs) ---
-def compute_hmac(data: str) -> str:
+def compute_hmac(data: str, key: Optional[str] = None) -> str:
     """
     Compute HMAC-SHA256 signature for audit log entries.
-    Input: serialized log entry string
+    Input: serialized log entry string, key (default: the current one)
     Output: hex-encoded HMAC digest
     Security: Detects any modification to log entries after creation.
     """
     return hmac.new(
-        settings.audit_log_hmac_key.encode(),
+        (key or settings.audit_log_hmac_key).encode(),
         data.encode(),
         hashlib.sha256,
     ).hexdigest()
 
 
-def verify_hmac(data: str, expected_hash: str) -> bool:
+def verify_hmac(data: str, expected_hash: str, key: Optional[str] = None) -> bool:
     """
     Verify HMAC-SHA256 signature of an audit log entry.
-    Input: serialized log entry, expected hash
+    Input: serialized log entry, expected hash, key (default: the current one)
     Output: True if valid, False if tampered
     Security: Uses hmac.compare_digest for constant-time comparison.
     """
-    computed = compute_hmac(data)
+    computed = compute_hmac(data, key)
     return hmac.compare_digest(computed, expected_hash)

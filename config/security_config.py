@@ -65,6 +65,20 @@ class SecuritySettings(BaseSettings):
 
     # --- Audit Log ---
     audit_log_hmac_key: str = Field(..., description="HMAC key for tamper-evident log signing")
+    # Earlier keys, oldest first, separated by commas. Needed after changing the
+    # key, to check the entries that were signed with the old ones.
+    audit_log_hmac_old_keys: str = ""
+    # Signed checkpoints are kept here, outside the database
+    audit_checkpoint_file: str = "data/audit-checkpoints.jsonl"
+    # Optional: also send checkpoints to another system (Slack, Discord, ntfy ...)
+    audit_checkpoint_webhook_url: str = ""
+    audit_checkpoint_publish_minutes: int = 60
+
+    @property
+    def audit_hmac_keys(self) -> List[str]:
+        """All audit keys, oldest first. The last one signs new entries."""
+        old = [k.strip() for k in self.audit_log_hmac_old_keys.split(",") if k.strip()]
+        return [*old, self.audit_log_hmac_key]
 
     # --- Rate Limiting ---
     rate_limit_login: str = "5/minute"

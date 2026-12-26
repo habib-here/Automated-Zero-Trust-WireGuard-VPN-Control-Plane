@@ -8,19 +8,26 @@ Security features (from NFR10/NFR11):
 - Writers take turns, so entries saved at the same time stay in one chain
 - An entry is saved in the same transaction as the change it describes
 - Verification function detects altered entries and entries missing from the chain
+- Signed checkpoints outside the database (audit_checkpoint.py) cover the rest:
+  deleted newest entries, an emptied table and an old copy of the database
 - Severity-based alerting for critical security events
 """
 
+import hashlib
 import json
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any, List, Sequence, Tuple, TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, text
 
+from config.security_config import settings
 from src.models.audit_log import AuditLog, AuditSeverity
 from src.utils.crypto import compute_hmac, verify_hmac
+
+if TYPE_CHECKING:
+    from src.services.audit_checkpoint import Checkpoint
 
 
 # Number of the PostgreSQL advisory lock that guards the end of the chain.
@@ -145,75 +152,167 @@ async def create_audit_log(
     return log_entry
 
 
-async def verify_audit_chain(db: AsyncSession) -> Dict[str, Any]:
+def _signed_content(entry: AuditLog) -> Dict[str, Any]:
+    """The fields of a stored entry that its signature covers."""
+    return dict(
+        sequence_number=entry.sequence_number,
+        action=entry.action,
+        severity=entry.severity,
+        description=entry.description,
+        actor_id=str(entry.actor_id) if entry.actor_id else None,
+        actor_username=entry.actor_username,
+        actor_ip=entry.actor_ip,
+        context=entry.context,
+        previous_hash=entry.previous_hash,
+        created_at=entry.created_at.isoformat(),
+    )
+
+
+def export_line(entry: AuditLog) -> bytes:
     """
-    Verify the integrity of the entire audit log chain.
-    Output: dict with verification results and any tampered entries
-    Security: Detects modified, inserted and deleted entries (NFR11).
+    One entry as a line of the exported log. A checkpoint holds the SHA-256 of
+    these lines, so this format must never change for existing entries.
+    """
+    content = json.loads(_serialize_entry(**_signed_content(entry)))
+    return json.dumps({**content, "hash": entry.entry_hash}, sort_keys=True).encode() + b"\n"
+
+
+class ChainScan:
+    """
+    Reads the audit log from the start, entry by entry, and collects problems.
+    A finished scan can go on later with entries that were added since.
 
     Reasons:
-    - invalid_hmac:  the entry was changed after it was written
-    - missing_entry: entries before this one were deleted
-    - broken_chain:  the entry is linked to a different one than the one before it
-
-    Deleting the newest entries can't be seen from the table alone, because
-    nothing after them points back. Compare total_entries with an earlier value.
+    - invalid_hmac:        the entry was changed after it was written
+    - missing_entry:       entries before this one were deleted
+    - broken_chain:        the entry is linked to a different one than its neighbour
+    - checkpoint_mismatch: the entries up to here differ from a signed checkpoint
+    - missing_newest:      a signed checkpoint covers more entries than there are
     """
-    result = await db.execute(
-        select(AuditLog).order_by(AuditLog.sequence_number)
-    )
-    entries = result.scalars().all()
 
-    if not entries:
-        return {"valid": True, "total_entries": 0, "tampered_entries": []}
+    def __init__(self, checkpoints: Sequence["Checkpoint"] = ()):
+        self.size = 0  # entries read so far
+        self.last_sequence = 0
+        self.last_line: Optional[bytes] = None
+        self.digest = hashlib.sha256()
+        self.problems: List[Dict[str, Any]] = []
+        self._previous_hash = "GENESIS"
+        self._keys = settings.audit_hmac_keys
+        self._checkpoints = {c.size: c for c in checkpoints}
+        # Entries that were there before the first checkpoint
+        self._baseline_size = checkpoints[0].size if checkpoints else 0
+        self._baseline_sequence = 0
 
-    tampered = []
-    expected_previous_hash = "GENESIS"
-    expected_sequence = 1
+    def _signature_ok(self, entry: AuditLog) -> bool:
+        content = _serialize_entry(**_signed_content(entry))
+        for i, key in enumerate(self._keys):
+            if verify_hmac(content, entry.entry_hash, key):
+                # Once a newer key was used, the older ones are no longer valid
+                self._keys = self._keys[i:]
+                return True
+        return False
 
-    for entry in entries:
+    def add(self, entry: AuditLog) -> None:
+        """Check the next entry."""
+        number = entry.sequence_number
         # Numbers are given out without gaps, so a gap means deleted entries
-        if entry.sequence_number != expected_sequence:
-            tampered.append({
-                "sequence_number": entry.sequence_number,
+        if number != self.last_sequence + 1:
+            self.problems.append({
+                "sequence_number": number,
                 "reason": "missing_entry",
-                "expected_sequence_number": expected_sequence,
+                "expected_sequence_number": self.last_sequence + 1,
             })
-        # Check chain link
-        elif entry.previous_hash != expected_previous_hash:
-            tampered.append({
-                "sequence_number": entry.sequence_number,
+        elif entry.previous_hash != self._previous_hash:
+            self.problems.append({
+                "sequence_number": number,
                 "reason": "broken_chain",
-                "expected_previous_hash": expected_previous_hash,
+                "expected_previous_hash": self._previous_hash,
                 "actual_previous_hash": entry.previous_hash,
             })
+        if not self._signature_ok(entry):
+            self.problems.append({"sequence_number": number, "reason": "invalid_hmac"})
 
-        # Re-compute and verify HMAC
-        serialized = _serialize_entry(
-            sequence_number=entry.sequence_number,
-            action=entry.action,
-            severity=entry.severity,
-            description=entry.description,
-            actor_id=str(entry.actor_id) if entry.actor_id else None,
-            actor_username=entry.actor_username,
-            actor_ip=entry.actor_ip,
-            context=entry.context,
-            previous_hash=entry.previous_hash,
-            created_at=entry.created_at.isoformat(),
-        )
-        if not verify_hmac(serialized, entry.entry_hash):
-            tampered.append({
-                "sequence_number": entry.sequence_number,
-                "reason": "invalid_hmac",
+        self.last_line = export_line(entry)
+        self.digest.update(self.last_line)
+        self.size += 1
+        self.last_sequence = number
+        self._previous_hash = entry.entry_hash
+        if self.size <= self._baseline_size:
+            self._baseline_sequence = number
+
+        checkpoint = self._checkpoints.get(self.size)
+        if checkpoint and checkpoint.sha256 != self.digest.hexdigest():
+            self.problems.append({
+                "sequence_number": number,
+                "reason": "checkpoint_mismatch",
+                "checkpoint_time": checkpoint.time,
+            })
+            # Every later checkpoint would differ too. The first one says when.
+            self._checkpoints = {}
+
+    def expect(self, checkpoint: "Checkpoint") -> None:
+        """Also compare with this checkpoint when going on."""
+        if checkpoint.size >= self.size:
+            self._checkpoints = {checkpoint.size: checkpoint}
+
+    def finish(self) -> None:
+        """Check for entries that a checkpoint covers but the log doesn't have."""
+        newest = max(self._checkpoints, default=0)
+        if newest > self.size:
+            self.problems.append({
+                "sequence_number": self.last_sequence,
+                "reason": "missing_newest",
+                "expected_entries": newest,
+                "checkpoint_time": self._checkpoints[newest].time,
             })
 
-        expected_previous_hash = entry.entry_hash
-        expected_sequence = entry.sequence_number + 1
+    def new_problems(self) -> List[Dict[str, Any]]:
+        """
+        Problems that are not explained by the state the log was already in when
+        checkpoints started. That state is recorded and can't change unseen.
+        """
+        return [
+            p for p in self.problems
+            if p["reason"] in ("checkpoint_mismatch", "missing_newest")
+            or p["sequence_number"] > self._baseline_sequence
+        ]
 
+
+async def get_entries_after(db: AsyncSession, sequence_number: int) -> Sequence[AuditLog]:
+    """The next entries in order, in portions that don't hold up other requests."""
+    result = await db.execute(
+        select(AuditLog)
+        .where(AuditLog.sequence_number > sequence_number)
+        .order_by(AuditLog.sequence_number)
+        .limit(200)
+    )
+    return result.scalars().all()
+
+
+async def scan_chain(db: AsyncSession, scan: ChainScan) -> ChainScan:
+    """Read all entries that the scan hasn't seen yet."""
+    while entries := await get_entries_after(db, scan.last_sequence):
+        for entry in entries:
+            scan.add(entry)
+    scan.finish()
+    return scan
+
+
+async def verify_audit_chain(
+    db: AsyncSession, checkpoints: Sequence["Checkpoint"] = ()
+) -> Dict[str, Any]:
+    """
+    Verify the integrity of the entire audit log chain.
+    Input: database session, checkpoints that were saved outside the database
+    Output: dict with verification results and any problems (see ChainScan)
+    Security: Detects modified, inserted and deleted entries (NFR11). Deleted
+    newest entries are only visible through the checkpoints.
+    """
+    scan = await scan_chain(db, ChainScan(checkpoints))
     return {
-        "valid": len(tampered) == 0,
-        "total_entries": len(entries),
-        "tampered_entries": tampered,
+        "valid": not scan.problems,
+        "total_entries": scan.size,
+        "tampered_entries": scan.problems,
     }
 
 
