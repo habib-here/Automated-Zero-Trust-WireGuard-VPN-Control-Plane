@@ -4,18 +4,18 @@
 # =============================================================================
 
 # --- Core test framework ---
-pytest>=8.2.0
-pytest-asyncio>=0.23.0
+pytest>=9.2.0
+pytest-asyncio>=1.5.0
 
 # --- HTTP client for API tests ---
-httpx>=0.27.0
+httpx>=0.29.0
 
 # --- E2E browser tests ---
-playwright>=1.44.0
-pytest-playwright>=0.5.0
+playwright>=1.66.1
+pytest-playwright>=0.10.0
 
 # --- Assertions & utilities ---
-pytest-timeout>=2.3.1
+pytest-timeout>=2.4.0
 
 # --- Already in requirements.txt but listed here for standalone test env ---
-# cryptography>=42.0.0   # for JWT decode in tests
+# cryptography>=51.0.1   # for JWT decode in tests
