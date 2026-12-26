@@ -230,6 +230,8 @@ class TestTamperDetection:
 
     @staticmethod
     async def add_entries(db: AsyncSession, n: int):
+        # Play a superuser, who can switch the append-only trigger off
+        await db.execute(text("SET LOCAL session_replication_role = replica"))
         return [
             await create_audit_log(db, action="test.tamper", description=f"entry {i}")
             for i in range(n)

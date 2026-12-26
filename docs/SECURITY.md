@@ -155,15 +155,44 @@ WHERE NOT EXISTS (
 );
 ```
 
-**Limit:** If someone deletes the newest entries, the rest is still a valid chain. To notice that, regularly store `total_entries` somewhere outside this database and check that it never goes down.
+### 5.3 Signed Checkpoints
+- **Location:** `src/services/audit_checkpoint.py`. Why it works this way: [decisions/audit-log.md](decisions/audit-log.md)
+- **What:** A signed line with the number of entries and the SHA-256 of all of them, saved outside the database in `AUDIT_CHECKPOINT_FILE`. In Docker that is its own volume
+- **When:** Within seconds of a new entry, and once a day when nothing happens
+- **What it adds:** Deleted newest entries, an emptied table, an old copy of the database, and entries signed again with a leaked key
 
-### 5.3 Append-Only Enforcement
+| Reason in `/audit/verify` | Meaning |
+|--------|---------|
+| `missing_newest` | A checkpoint covers more entries than the log has |
+| `checkpoint_mismatch` | The entries up to this one are not what they were at `checkpoint_time` |
+| `invalid_checkpoint` | The checkpoint file was changed or damaged |
+
+**Keep a copy outside the server.** Someone who controls the server can also change the file on it. Do at least one of these:
+
+- Set `AUDIT_CHECKPOINT_WEBHOOK_URL` to a Slack, Discord or ntfy webhook. The newest checkpoint goes there once an hour, and an alarm at once. It holds no log content
+- Collect the container log. The same lines are in it
+- Fetch the file from another machine every night:
+  `ssh your-server docker exec wg-control-plane cat data/audit-checkpoints.jsonl > checkpoints-$(date +%F).jsonl`
+
+**Check it on your own computer.** After installing, note the `public_key` from `GET /api/v1/audit/verify`. Later, download the log on the Audit Logs page and compare it with your own copy of the checkpoints:
+
+```bash
+pip install cryptography
+python3 tools/verify_audit_log.py audit-log.jsonl checkpoints-2026-12-26.jsonl --public-key "YOUR_KEY"
+```
+
+**When the check fails.** No new checkpoints are saved until you decide what happened.
+
+1. Keep the database and the checkpoint file as they are, and copy both.
+2. If you restored a backup yourself, that is the cause. If not, treat it as a break-in. `checkpoint_time` says when the log was still complete.
+3. To go on, move the file away and restart: `docker exec wg-control-plane mv data/audit-checkpoints.jsonl data/before-restore.jsonl`. The log records that checkpoints started again.
+
+**Changing `AUDIT_LOG_HMAC_KEY`.** Put the old key into `AUDIT_LOG_HMAC_OLD_KEYS`, set the new one and restart. The public key changes too, so note the new one.
+
+### 5.4 Append-Only Enforcement
 - **Application level:** The `audit_service.py` module only contains `INSERT` operations — no `UPDATE` or `DELETE` queries exist for the audit_logs table
-- **Database level:** In production, apply a PostgreSQL trigger:
-  ```sql
-  CREATE RULE audit_no_update AS ON UPDATE TO audit_logs DO INSTEAD NOTHING;
-  CREATE RULE audit_no_delete AS ON DELETE TO audit_logs DO INSTEAD NOTHING;
-  ```
+- **Database level:** A trigger, created at startup, refuses `UPDATE`, `DELETE` and `TRUNCATE` on the table. The owner of the table or a superuser can switch it off
+- **Restricted role (optional):** `tools/restrict_database_role.sql` creates a login for the app that can only read and add audit entries, and can't switch the trigger off
 
 ---
 
@@ -214,7 +243,8 @@ Before deploying to production:
 - [ ] Configure TLS termination via reverse proxy (nginx/Caddy)
 - [ ] Restrict PostgreSQL to localhost or encrypted connections
 - [ ] Set Redis `requirepass` and bind to localhost
-- [ ] Apply append-only database rules on `audit_logs` table
+- [ ] Send audit checkpoints to another system, or fetch them regularly (section 5.3)
+- [ ] Give the app its own database role with `tools/restrict_database_role.sql`
 - [ ] Change default admin password immediately after first login
 - [ ] Log in as `admin` right after the first start, so nobody else can set up its MFA
 - [ ] Review CORS origins — remove localhost in production

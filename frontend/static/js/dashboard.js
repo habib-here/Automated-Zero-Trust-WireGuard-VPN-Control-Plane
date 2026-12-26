@@ -866,7 +866,11 @@ async function renderAudit(filter) {
           <div class="pg-title">Audit Logs</div>
           <div class="pg-sub">Tamper-evident HMAC hash-chained event record</div>
         </div>
-        <button class="btn prim" onclick="verifyChain()">✓ Verify Chain</button>
+        <div style="display:flex;gap:8px">
+          <button class="btn" onclick="downloadAudit('export')">Download log</button>
+          <button class="btn" onclick="downloadAudit('checkpoints')">Download checkpoints</button>
+          <button class="btn prim" onclick="verifyChain()">✓ Verify Chain</button>
+        </div>
       </div>
 
       <!-- Hash chain visualizer -->
@@ -999,6 +1003,12 @@ function selectAudit(id) {
     ${hashHtml}`;
 }
 
+async function downloadAudit(what) {
+  // An API call first, because it renews an expired session and a link can't
+  await api('/audit/logs?limit=1');
+  window.location.href = `${API}/audit/${what}`;
+}
+
 async function verifyChain() {
   const badge  = document.getElementById('chain-verify-badge');
   const result = document.getElementById('chain-result');
@@ -1015,7 +1025,10 @@ async function verifyChain() {
     if (d.valid) {
       badge.textContent = `✓ ${d.total_entries} entries verified`;
       badge.style.color = 'var(--ok)';
-      result.innerHTML  = `<span style="color:var(--ok)">✓ Chain intact — all ${d.total_entries} HMAC signatures are valid.</span>`;
+      result.innerHTML  = `<span style="color:var(--ok)">✓ Chain intact — all ${d.total_entries} HMAC signatures are valid.</span>`
+        + (d.checkpoint
+          ? `<br>Newest signed checkpoint: ${esc(String(d.checkpoint.size))} entries, ${fmt(d.checkpoint.time)}.`
+          : `<br><span style="color:var(--warn)">No signed checkpoint yet, so deleted newest entries would not be noticed.</span>`);
       nodes.forEach(n => { n.classList.remove('bad'); n.classList.add('ok'); });
     } else {
       const n = (d.tampered_entries || []).length;

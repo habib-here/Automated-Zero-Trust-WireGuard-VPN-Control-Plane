@@ -14,7 +14,7 @@ services:
       POSTGRES_USER: vpnadmin
       POSTGRES_PASSWORD: ${DB_PASSWORD:-ChangeThisPassword123!}
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"  # This machine only
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -66,7 +66,10 @@ services:
     # Mount the config directory from the host so keys persist
     volumes:
       - /etc/wireguard:/etc/wireguard
+      # Signed audit log checkpoints. Keep them apart from the database volume.
+      - audit_checkpoints:/app/data
     restart: unless-stopped
 
 volumes:
   postgres_data:
+  audit_checkpoints:

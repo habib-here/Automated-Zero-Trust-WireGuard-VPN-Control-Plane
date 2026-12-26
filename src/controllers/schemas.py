@@ -180,6 +180,8 @@ class AuditVerifyResponse(BaseModel):
     valid: bool
     total_entries: int
     tampered_entries: List[Dict[str, Any]]
+    # Newest signed checkpoint: size, time and the public key to check it with
+    checkpoint: Optional[Dict[str, Any]] = None
 
 
 # --- IPAM Schemas ---

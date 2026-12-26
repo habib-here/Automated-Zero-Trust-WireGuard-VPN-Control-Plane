@@ -13,4 +13,5 @@ build
 .coverage
 htmlcov
 logs
+data
 *.log

@@ -57,6 +57,7 @@ A secure, API-driven control plane for managing WireGuard VPN infrastructure. Bu
 ### Audit & Integrity
 - **Tamper-evident audit logs** — HMAC-SHA256 signed, hash-chained (blockchain-style)
 - **Append-only log model** — no UPDATE or DELETE operations on audit_logs table
+- **Signed checkpoints outside the database** — also show deleted newest entries and a restored old copy
 - **Integrity verification** endpoint detects modified, deleted, or inserted entries
 - **Every security event logged** — logins, failures, peer changes, revocations
 
@@ -112,6 +113,7 @@ wireguard-vpn-control-plane/
 │   │   ├── peer_service.py          # Peer CRUD + state machine
 │   │   ├── ipam_service.py          # IP allocation with locking
 │   │   ├── audit_service.py         # Hash-chained audit logging
+│   │   ├── audit_checkpoint.py      # Signed checkpoints outside the database
 │   │   ├── wireguard_service.py     # Real wg command execution
 │   │   └── redis_service.py         # Token blacklist, MFA tracking
 │   │
@@ -141,8 +143,13 @@ wireguard-vpn-control-plane/
 │
 ├── tests/                           # Test suite
 │
+├── tools/
+│   ├── verify_audit_log.py          # Check a downloaded audit log offline
+│   └── restrict_database_role.sql   # Database role that can only add audit entries
+│
 └── docs/
-    └── SECURITY.md                  # Security design document
+    ├── SECURITY.md                  # Security design document
+    └── decisions/                   # Why the design is the way it is
 ```
 
 ---
@@ -254,6 +261,8 @@ Without a WireGuard kernel module (WSL2 or a quick trial), use `docker compose -
 |--------|----------|-------------|---------------|
 | GET | `/api/v1/audit/logs` | List audit entries | Yes (viewer+) |
 | GET | `/api/v1/audit/verify` | Verify log integrity | Yes (admin+) |
+| GET | `/api/v1/audit/export` | Download the whole log | Yes (admin+) |
+| GET | `/api/v1/audit/checkpoints` | Download the signed checkpoints | Yes (admin+) |
 
 ### WireGuard
 | Method | Endpoint | Description | Auth Required |
