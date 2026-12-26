@@ -57,6 +57,7 @@ logger = logging.getLogger(__name__)
 limiter = Limiter(
     key_func=get_remote_address,
     default_limits=[settings.rate_limit_api],
+    storage_uri=settings.redis_url,
 )
 
 

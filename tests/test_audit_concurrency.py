@@ -16,7 +16,6 @@ from typing import Dict
 from uuid import uuid4
 
 import httpx
-import pyotp
 import pytest
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -33,7 +32,7 @@ from src.services.audit_service import (
     verify_audit_chain,
 )
 from src.utils.crypto import compute_hmac
-from tests.conftest import BASE_URL, wg_pubkey
+from tests.conftest import BASE_URL, next_code, wg_pubkey
 
 pytestmark = pytest.mark.api
 
@@ -211,7 +210,7 @@ class TestConcurrentAuditWrites:
     async def test_one_change_leaves_one_record(self, busy_client, test_peer, mfa_admin):
         """The same device revoked 6 times at once: one success, one record."""
         headers, secret = mfa_admin
-        body = {"totp_code": pyotp.TOTP(secret).now()}
+        body = {"totp_code": next_code(secret)}
         url = f"/api/v1/peers/{test_peer['id']}/revoke"
         responses = await asyncio.gather(
             *(busy_client.post(url, headers=headers, json=body) for _ in range(6))

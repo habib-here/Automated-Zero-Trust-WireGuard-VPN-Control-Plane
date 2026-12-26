@@ -3,7 +3,7 @@ Redis Service — Token blacklisting and rate limit state management.
 
 Security features:
 - Blacklists JWT tokens on logout (prevents token replay)
-- Tracks MFA attempt counts per user (3 attempts max)
+- Counts wrong attempts and remembers used one-time codes
 - TTL-based expiry matches token lifetime (auto-cleanup)
 - Used by SlowAPI for distributed rate limiting
 """
@@ -64,29 +64,36 @@ async def is_token_blacklisted(token: str) -> bool:
     return result is not None
 
 
-# --- MFA Attempt Tracking ---
+# --- Counting Wrong Attempts ---
 
-async def increment_mfa_attempts(user_id: str) -> int:
+async def count_failure(key: str, seconds: int) -> int:
     """
-    Track failed MFA attempts for a user.
-    Input: user UUID string
-    Output: current attempt count
-    Security: After 3 failed attempts, session is invalidated (NFR2).
+    Count one attempt and return the total. Each new one restarts the time.
+    Security: INCR is atomic, so attempts made at the same time all count.
     """
-    key = f"mfa_attempts:{user_id}"
-    count = await _redis_pool.incr(key)
-    if count == 1:
-        # Set 5-minute window for MFA attempts
-        await _redis_pool.expire(key, 300)
+    async with _redis_pool.pipeline(transaction=True) as pipe:
+        count, _ = await pipe.incr(f"failures:{key}").expire(f"failures:{key}", seconds).execute()
     return count
 
 
-async def get_mfa_attempts(user_id: str) -> int:
-    """Get current MFA attempt count for a user."""
-    result = await _redis_pool.get(f"mfa_attempts:{user_id}")
-    return int(result) if result else 0
+async def get_failures(key: str) -> int:
+    return int(await _redis_pool.get(f"failures:{key}") or 0)
 
 
-async def reset_mfa_attempts(user_id: str) -> None:
-    """Reset MFA attempt counter after successful verification."""
-    await _redis_pool.delete(f"mfa_attempts:{user_id}")
+async def clear_failures(key: str) -> None:
+    await _redis_pool.delete(f"failures:{key}")
+
+
+# --- One-Time Codes Work Once ---
+
+async def claim_totp_step(user_id: str, step: int, purpose: str, reusable: bool) -> bool:
+    """
+    Use up the one-time code of a 30-second step.
+    Output: True for the first use, and for more uses with the same purpose if
+    that is allowed
+    Security: SET NX is atomic, so of two requests at once only one gets it.
+    """
+    key = f"totp_used:{user_id}:{step}"
+    if await _redis_pool.set(key, purpose, nx=True, ex=120):
+        return True
+    return reusable and await _redis_pool.get(key) == purpose

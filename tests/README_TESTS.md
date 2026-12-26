@@ -12,6 +12,7 @@ tests/
 ├── test_api_audit.py        # Audit logging (list logs, chain verification)
 ├── test_audit_concurrency.py  # Audit logging under load, tampering, failed writes
 ├── test_audit_attacks.py    # Attacks on the audit log and its checkpoints
+├── test_sign_in_attacks.py  # Lockouts, guessing, reuse of one-time codes
 ├── test_api_wireguard.py    # WireGuard status endpoint
 ├── test_api_security.py     # Security headers, input validation, RBAC, JWT attacks
 ├── test_auth.py             (legacy)

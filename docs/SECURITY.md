@@ -26,6 +26,8 @@ This document maps the security architecture implemented in code to the threat m
   - MFA turns on only after a correct code, so a failed QR scan can't lock a user out
   - MFA secret is encrypted at rest using Fernet (AES-128-CBC) before database storage
   - Maximum 3 TOTP attempts per login session (tracked in Redis)
+  - Wrong codes also count towards the account lockout (1.5)
+  - Each code works once. A code given to revoke a device may revoke more devices while it is valid
   - 5-minute window for MFA completion, enforced via JWT expiry on MFA token
   - `valid_window=1` allows 30-second clock skew tolerance
 
@@ -55,6 +57,7 @@ This document maps the security architecture implemented in code to the threat m
 ### 1.5 Account Lockout
 - **Location:** `src/services/auth_service.py` → `check_and_handle_lockout()`
 - **Threshold:** 5 failed attempts → 30-minute lockout
+- **Known devices:** The lockout stops sign-ins from unknown devices only, so a stranger can't lock an admin out. A browser is known after a full sign-in (`src/services/sign_in_guard.py`, [decisions/sign-in.md](decisions/sign-in.md))
 - **Tracking:** `failed_login_attempts` and `locked_until` fields on the User model
 - **Reset:** Counter resets to zero on successful login
 
@@ -227,7 +230,9 @@ python3 tools/verify_audit_log.py audit-log.jsonl checkpoints-2026-12-26.jsonl -
 | Log Deletion/Alteration | HMAC signing + hash chain + append-only | `audit_service.py` |
 | API Overload (DDoS) | SlowAPI rate limiting via Redis | `main.py` |
 | Privilege Escalation | Role verification on every request | `auth_middleware.py` |
-| Brute-Force Login | Account lockout + rate limiting | `auth_service.py`, `main.py` |
+| Brute-Force Login | Account lockout + rate limiting | `auth_service.py`, `sign_in_guard.py`, `main.py` |
+| Locking an admin out on purpose | Known devices | `sign_in_guard.py` |
+| Reuse of a one-time code | Each code works once | `sign_in_guard.py` |
 | MFA Bypass | 3-attempt limit, 5-min window | `auth_routes.py`, `redis_service.py` |
 
 ---

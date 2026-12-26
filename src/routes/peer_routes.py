@@ -39,7 +39,10 @@ from src.controllers.schemas import (
     KeyRotationResponse,
     RevokePeerRequest,
 )
-from src.services.auth_service import verify_totp, get_decrypted_mfa_secret
+from src.models.audit_log import AuditSeverity
+from src.services.audit_service import create_audit_log
+from src.services.redis_service import clear_failures
+from src.services.sign_in_guard import CodeCheck, check_code, too_many_revoke_attempts
 from config.security_config import settings
 
 router = APIRouter(prefix="/api/v1/peers", tags=["Peer Management"])
@@ -173,12 +176,29 @@ async def revoke_peer_access(
             ),
         )
 
-    mfa_secret = get_decrypted_mfa_secret(user)
-    if not mfa_secret or not verify_totp(mfa_secret, body.totp_code):
+    if await too_many_revoke_attempts(user.id):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many wrong codes. Try again in 30 minutes.",
+        )
+    check = await check_code(user, body.totp_code, "revoke")
+    if check is not CodeCheck.OK:
+        await create_audit_log(
+            db,
+            action="auth.mfa_failed",
+            description=f"{check.value} (user '{user.username}', revoking a peer)",
+            severity=AuditSeverity.WARNING,
+            actor_id=user.id,
+            actor_username=user.username,
+            actor_ip=request.client.host if request.client else "unknown",
+            context={"peer_id": str(peer_id)},
+        )
+        await db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid TOTP code — peer revocation requires live 2FA confirmation.",
+            detail=f"{check.value} — peer revocation requires live 2FA confirmation.",
         )
+    await clear_failures(f"revoke:{user.id}")
     # ─────────────────────────────────────────────────────────────────────────
 
     try:

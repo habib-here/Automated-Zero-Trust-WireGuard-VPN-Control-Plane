@@ -10,11 +10,10 @@ Covers:
 """
 
 import pytest
-import pyotp
 import httpx
 from uuid import uuid4
 from typing import Dict, Tuple
-from tests.conftest import wg_pubkey
+from tests.conftest import wg_pubkey, next_code
 
 pytestmark = pytest.mark.api
 
@@ -132,7 +131,7 @@ class TestInputValidation:
             await client.post(
                 f"/api/v1/peers/{data['id']}/revoke",
                 headers=mfa_headers,
-                json={"totp_code": pyotp.TOTP(totp_secret).now()},
+                json={"totp_code": next_code(totp_secret)},
             )
         else:
             # If rejected, that's also correct (validation error)
@@ -168,7 +167,7 @@ class TestInputValidation:
             await client.post(
                 f"/api/v1/peers/{data['id']}/revoke",
                 headers=mfa_headers,
-                json={"totp_code": pyotp.TOTP(totp_secret).now()},
+                json={"totp_code": next_code(totp_secret)},
             )
         else:
             assert response.status_code in [400, 422]
@@ -221,7 +220,7 @@ class TestInputValidation:
             await client.post(
                 f"/api/v1/peers/{response.json()['id']}/revoke",
                 headers=mfa_headers,
-                json={"totp_code": pyotp.TOTP(totp_secret).now()},
+                json={"totp_code": next_code(totp_secret)},
             )
         else:
             assert response.status_code in [400, 422]
@@ -375,7 +374,7 @@ class TestRBAC:
         await client.post(
             f"/api/v1/peers/{response.json()['id']}/revoke",
             headers=mfa_headers,
-            json={"totp_code": pyotp.TOTP(totp_secret).now()},
+            json={"totp_code": next_code(totp_secret)},
         )
 
     async def test_admin_can_revoke_peer(
@@ -392,7 +391,7 @@ class TestRBAC:
         response = await client.post(
             f"/api/v1/peers/{test_peer['id']}/revoke",
             headers=mfa_headers,
-            json={"totp_code": pyotp.TOTP(totp_secret).now()},
+            json={"totp_code": next_code(totp_secret)},
         )
 
         assert response.status_code == 200

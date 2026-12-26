@@ -6,11 +6,10 @@ Covers:
 """
 
 import pytest
-import pyotp
 import httpx
 from typing import Dict, Tuple
 from uuid import uuid4
-from tests.conftest import wg_pubkey
+from tests.conftest import wg_pubkey, next_code
 
 pytestmark = pytest.mark.api
 
@@ -142,7 +141,7 @@ class TestWireGuardStatus:
         await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
             headers=mfa_headers,
-            json={"totp_code": pyotp.TOTP(totp_secret).now()},
+            json={"totp_code": next_code(totp_secret)},
         )
 
     async def test_wireguard_status_suspended_peer_missing(

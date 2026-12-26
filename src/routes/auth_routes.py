@@ -16,7 +16,7 @@ Security features:
 """
 
 from datetime import timedelta
-from typing import List, Optional
+from typing import List, Optional, NoReturn
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from slowapi import Limiter
@@ -30,19 +30,20 @@ from src.services.auth_service import (
     create_refresh_token,
     decode_token,
     get_user_by_id,
-    verify_totp,
-    get_decrypted_mfa_secret,
-    check_and_handle_lockout,
     create_mfa_setup_token,
     start_mfa_setup,
-    confirm_mfa_setup,
     create_user,
     list_users,
 )
-from src.services.redis_service import (
-    blacklist_token,
-    increment_mfa_attempts,
-    reset_mfa_attempts,
+from src.services.redis_service import blacklist_token, count_failure
+from src.services.sign_in_guard import (
+    CodeCheck,
+    check_code,
+    is_blocked,
+    known_device,
+    record_failure,
+    record_success,
+    remember_device,
 )
 from src.services.audit_service import create_audit_log
 from src.middleware.auth_middleware import get_current_user, require_super_admin
@@ -154,7 +155,23 @@ async def _user_from_setup_token(db: AsyncSession, setup_token: str) -> User:
 
 
 # Route-level rate limiter — uses the same key function as the app limiter
-limiter = Limiter(key_func=get_remote_address)
+# Counted in Redis, so all workers and servers share the limits
+limiter = Limiter(key_func=get_remote_address, storage_uri=settings.redis_url)
+
+
+async def _refuse_locked(db: AsyncSession, user: User, client_ip: str) -> NoReturn:
+    """Record a sign-in attempt on a locked account and refuse it."""
+    await create_audit_log(
+        db, action="auth.login_locked",
+        description=f"Login attempt on locked account '{user.username}'",
+        severity=AuditSeverity.WARNING,
+        actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+    )
+    await db.commit()
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Account is temporarily locked. Try again later.",
+    )
 
 
 @router.post(
@@ -195,35 +212,32 @@ async def login(
             detail="Invalid credentials",
         )
 
-    # Check account lockout
-    if user.is_locked():
-        await create_audit_log(
-            db, action="auth.login_locked",
-            description=f"Login attempt on locked account '{user.username}'",
-            severity=AuditSeverity.WARNING,
-            actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
-        )
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is temporarily locked. Try again later.",
-        )
+    # Check account lockout. It doesn't apply to devices the user signed in on.
+    device = await known_device(request, user)
+    if is_blocked(user, device):
+        await _refuse_locked(db, user, client_ip)
 
     # Verify password
     if not verify_password(body.password, user.password_hash):
-        await check_and_handle_lockout(db, user, login_success=False)
+        failures = await record_failure(db, user, device)
         await create_audit_log(
             db, action="auth.login_failed",
             description=f"Invalid password for user '{user.username}'",
             severity=AuditSeverity.WARNING,
             actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
-            context={"failed_attempts": user.failed_login_attempts},
+            context={"failed_attempts": failures, "known_device": device is not None},
         )
         await db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
         )
+
+    # Many guesses sent at once are all checked before the first ones are
+    # counted, so a right password counts only if the account isn't locked by now
+    await db.refresh(user)
+    if is_blocked(user, device):
+        await _refuse_locked(db, user, client_ip)
 
     # If MFA is enabled, return temporary token for step 2
     if user.mfa_enabled:
@@ -254,7 +268,8 @@ async def verify_mfa(
     Input: temporary MFA token + 6-digit TOTP code
     Output: JWT access + refresh tokens
 
-    Security: 3 attempt limit, 5-minute window (NFR2).
+    Security: 3 attempts per password step, 5-minute window (NFR2). Wrong codes
+    also count towards the account lock, and each code works once.
     """
     client_ip = request.client.host
 
@@ -266,14 +281,18 @@ async def verify_mfa(
             detail="Invalid or expired MFA token",
         )
 
-    user_id = payload.get("sub")
-    user = await get_user_by_id(db, UUID(user_id))
+    # Lock the row, so codes tried at the same time are checked one by one
+    user = await get_user_by_id(db, UUID(payload["sub"]), for_update=True)
 
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
 
+    device = await known_device(request, user)
+    if is_blocked(user, device):
+        await _refuse_locked(db, user, client_ip)
+
     # Check MFA attempt limit (3 attempts max)
-    attempts = await increment_mfa_attempts(user_id)
+    attempts = await count_failure(f"mfa:{payload['jti']}", 300)
     if attempts > 3:
         await create_audit_log(
             db, action="auth.mfa_lockout",
@@ -288,23 +307,29 @@ async def verify_mfa(
         )
 
     # Verify TOTP code
-    mfa_secret = get_decrypted_mfa_secret(user)
-    if not mfa_secret or not verify_totp(mfa_secret, body.totp_code):
+    check = await check_code(user, body.totp_code, "sign-in")
+    if check is not CodeCheck.OK:
+        failures = None
+        if check is CodeCheck.WRONG:  # a used code is a mistake, not a guess
+            failures = await record_failure(db, user, device)
         await create_audit_log(
             db, action="auth.mfa_failed",
-            description=f"Invalid TOTP code for user '{user.username}' (attempt {attempts}/3)",
+            description=(
+                f"{'Used' if check is CodeCheck.USED else 'Invalid'} TOTP code "
+                f"for user '{user.username}' (attempt {attempts}/3)"
+            ),
             severity=AuditSeverity.WARNING,
             actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+            context={"failed_attempts": failures, "known_device": device is not None},
         )
         await db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid TOTP code",
+            detail=check.value,
         )
 
-    # MFA successful — reset attempts and issue tokens
-    await reset_mfa_attempts(user_id)
-    await check_and_handle_lockout(db, user, login_success=True)
+    # MFA successful — issue tokens
+    await record_success(db, user, device)
 
     await create_audit_log(
         db, action="auth.login_success",
@@ -314,6 +339,7 @@ async def verify_mfa(
     )
     await db.commit()
 
+    remember_device(response, user)
     return _issue_session(response, user)
 
 
@@ -462,7 +488,7 @@ async def finish_mfa_setup(
     user = await _user_from_setup_token(db, body.setup_token)
     client_ip = request.client.host if request.client else "unknown"
 
-    if not await confirm_mfa_setup(db, user, body.totp_code):
+    if await check_code(user, body.totp_code, "sign-in") is not CodeCheck.OK:
         await create_audit_log(
             db, action="auth.mfa_failed",
             description=f"Invalid TOTP code during MFA setup for user '{user.username}'",
@@ -475,7 +501,8 @@ async def finish_mfa_setup(
             detail="Invalid TOTP code",
         )
 
-    await check_and_handle_lockout(db, user, login_success=True)
+    user.mfa_enabled = True
+    await record_success(db, user, await known_device(request, user))
     await create_audit_log(
         db, action="auth.mfa_enabled",
         description=f"User '{user.username}' set up MFA and logged in",
@@ -484,6 +511,7 @@ async def finish_mfa_setup(
     )
     await db.commit()
 
+    remember_device(response, user)
     return _issue_session(response, user)
 
 

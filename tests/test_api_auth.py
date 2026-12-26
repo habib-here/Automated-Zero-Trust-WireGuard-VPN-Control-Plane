@@ -21,7 +21,7 @@ from uuid import uuid4
 from datetime import datetime, timedelta
 from typing import Dict, Tuple
 
-from tests.conftest import sign_in, wg_pubkey
+from tests.conftest import next_code, sign_in, wg_pubkey
 
 pytestmark = pytest.mark.api
 
@@ -32,7 +32,10 @@ class TestLogin:
     """Login endpoint tests (POST /api/v1/auth/login)."""
 
     async def test_login_valid_admin(
-        self, client: httpx.AsyncClient, admin_totp_secret: str
+        self,
+        client: httpx.AsyncClient,
+        admin_session: Dict[str, str],
+        new_user: Dict[str, str],
     ):
         """The default admin gets no session from the password alone."""
         response = await client.post(
@@ -50,7 +53,7 @@ class TestLogin:
         assert not response.cookies
 
         # Password and one-time code together return the tokens
-        tokens, _ = await sign_in("admin", _ADMIN_PASSWORD, admin_totp_secret)
+        tokens, _ = await sign_in(**new_user)
         assert tokens["access_token"]
         assert tokens["refresh_token"]
         assert tokens["token_type"] == "bearer"
@@ -192,29 +195,6 @@ async def assert_all_routes_refuse(client: httpx.AsyncClient, headers: Dict[str,
 
 class TestRequiredMFASetup:
     """Accounts without MFA can sign in only far enough to set it up."""
-
-    @pytest_asyncio.fixture
-    async def new_user(
-        self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
-    ) -> Dict[str, str]:
-        """
-        A super_admin with no MFA, as every existing account without it looks.
-        super_admin passes every role check, so only the token can be refused.
-        """
-        username = f"setup_{uuid4().hex[:8]}"
-        credentials = {"username": username, "password": "SetupUser@Secure99!"}
-        response = await client.post(
-            "/api/v1/auth/register",
-            headers=admin_headers,
-            json={
-                **credentials,
-                "email": f"{username}@example.com",
-                "role": "super_admin",
-            },
-        )
-        assert response.status_code == 201, response.text
-        assert response.json()["mfa_enabled"] is False
-        return credentials
 
     async def _password_step(self, client: httpx.AsyncClient, credentials) -> str:
         """Password step for a user without MFA. Returns the setup token."""
@@ -407,7 +387,7 @@ class TestMFAPendingToken:
         totp = pyotp.TOTP(totp_secret)
         # valid_window=1 accepts the neighbouring steps, so avoid those codes too
         now = int(time.time())
-        accepted = {totp.at(now + step * 30) for step in range(-2, 3)}
+        accepted = {totp.at(now + step * 30) for step in range(-2, 4)}
         wrong_code = next(
             code for code in (f"{n:06d}" for n in range(10)) if code not in accepted
         )
@@ -420,7 +400,7 @@ class TestMFAPendingToken:
 
         response = await client.post(
             "/api/v1/auth/mfa/verify",
-            json={"mfa_token": mfa_token, "totp_code": totp.now()},
+            json={"mfa_token": mfa_token, "totp_code": next_code(totp_secret)},
         )
         assert response.status_code == 200, response.text
         access_token = response.json()["access_token"]
@@ -491,11 +471,11 @@ class TestRefresh:
     """Token refresh endpoint tests (POST /api/v1/auth/refresh)."""
 
     async def test_refresh_valid_token(
-        self, client: httpx.AsyncClient, admin_totp_secret: str
+        self, client: httpx.AsyncClient, new_user: Dict[str, str]
     ):
         """Valid refresh token returns new access token."""
         # Login first
-        tokens, _ = await sign_in("admin", _ADMIN_PASSWORD, admin_totp_secret)
+        tokens, _ = await sign_in(**new_user)
         refresh_token = tokens["refresh_token"]
 
         # Refresh the token
@@ -537,7 +517,7 @@ class TestLogout:
     """Logout endpoint tests (POST /api/v1/auth/logout)."""
 
     async def test_logout_valid_token(
-        self, client: httpx.AsyncClient, admin_totp_secret: str
+        self, client: httpx.AsyncClient, new_user: Dict[str, str]
     ):
         """Logout with valid token returns 200 and blacklists token.
 
@@ -545,7 +525,7 @@ class TestLogout:
         otherwise logout would blacklist it and break all subsequent tests.
         """
         # Login fresh to get a disposable token
-        tokens, _ = await sign_in("admin", _ADMIN_PASSWORD, admin_totp_secret)
+        tokens, _ = await sign_in(**new_user)
         fresh_token = tokens["access_token"]
         fresh_headers = {"Authorization": f"Bearer {fresh_token}"}
 
@@ -559,11 +539,11 @@ class TestLogout:
         assert "Successfully logged out" in data["message"]
 
     async def test_logout_reuse_token_after_logout(
-        self, client: httpx.AsyncClient, admin_totp_secret: str
+        self, client: httpx.AsyncClient, new_user: Dict[str, str]
     ):
         """Using token after logout returns 401 (token blacklisted)."""
         # Login
-        tokens, _ = await sign_in("admin", _ADMIN_PASSWORD, admin_totp_secret)
+        tokens, _ = await sign_in(**new_user)
         token = tokens["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
 

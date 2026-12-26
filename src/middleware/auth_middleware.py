@@ -43,7 +43,6 @@ async def get_current_user(
       3. Token type is 'access' and it was issued after a correct one-time code
       4. Token is not blacklisted (logged out)
       5. User exists and is active
-      6. Account is not locked
     """
     # --- 1. Try httpOnly cookie (primary path — browser sessions) ---
     token: Optional[str] = request.cookies.get("access_token")
@@ -106,11 +105,8 @@ async def get_current_user(
             detail="Account is disabled",
         )
 
-    if user.is_locked():
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is temporarily locked",
-        )
+    # A lock only stops new sign-ins. Anyone can cause one by typing wrong
+    # passwords, so it must not end the session of an admin who is signed in.
 
     # Attach user to request state for downstream use
     request.state.current_user = user

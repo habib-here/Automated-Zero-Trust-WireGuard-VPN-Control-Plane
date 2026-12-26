@@ -36,7 +36,8 @@ A secure, API-driven control plane for managing WireGuard VPN infrastructure. Bu
 ### Authentication & Access Control
 - **JWT-based authentication** with 15-minute access tokens (HS256 signed)
 - **Required TOTP-based MFA** using pyotp — set up with a QR code at first login, 3-attempt limit, 5-minute window
-- **Account lockout** after 5 failed login attempts (30-minute lock)
+- **Account lockout** after 5 failed login attempts (30-minute lock), which a stranger can't use to lock you out of your own browser
+- **One-time codes work once**, and wrong ones count towards the lockout
 - **Role-Based Access Control (RBAC)** — `super_admin`, `admin`, `viewer` roles
 - **Token blacklisting** on logout via Redis (prevents token replay)
 - **Password hashing** with bcrypt (adaptive cost factor, unique salts)
@@ -110,6 +111,7 @@ wireguard-vpn-control-plane/
 │   │
 │   ├── services/                    # Business logic layer
 │   │   ├── auth_service.py          # JWT, MFA, account management
+│   │   ├── sign_in_guard.py         # Known devices, one-time code use, guessing limits
 │   │   ├── peer_service.py          # Peer CRUD + state machine
 │   │   ├── ipam_service.py          # IP allocation with locking
 │   │   ├── audit_service.py         # Hash-chained audit logging
