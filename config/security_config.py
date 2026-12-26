@@ -64,7 +64,7 @@ class SecuritySettings(BaseSettings):
     key_rotation_grace_minutes: int = 30
 
     # --- Audit Log ---
-    audit_log_hmac_key: str = Field(..., description="HMAC key for tamper-proof log signing")
+    audit_log_hmac_key: str = Field(..., description="HMAC key for tamper-evident log signing")
 
     # --- Rate Limiting ---
     rate_limit_login: str = "5/minute"

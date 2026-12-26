@@ -1,44 +1,51 @@
 """
-Audit Logging Service — Tamper-proof, hash-chained event logging.
+Audit Logging Service — Tamper-evident, hash-chained event logging.
 
 Security features (from NFR10/NFR11):
 - Every entry is signed with HMAC-SHA256
 - Hash chain: each entry includes the hash of the previous entry
 - Append-only: service never issues UPDATE or DELETE on audit_logs
-- Verification function detects any tampered or deleted entries
+- Writers take turns, so entries saved at the same time stay in one chain
+- An entry is saved in the same transaction as the change it describes
+- Verification function detects altered entries and entries missing from the chain
 - Severity-based alerting for critical security events
 """
 
 import json
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, desc
+from sqlalchemy import select, desc, text
 
 from src.models.audit_log import AuditLog, AuditSeverity
 from src.utils.crypto import compute_hmac, verify_hmac
 
 
-async def get_last_log_entry(db: AsyncSession) -> Optional[AuditLog]:
+# Number of the PostgreSQL advisory lock that guards the end of the chain.
+# Any fixed number works, as long as every process uses the same one.
+AUDIT_CHAIN_LOCK = 0x41554449  # "AUDI"
+
+
+async def _lock_chain_end(db: AsyncSession) -> Tuple[int, str]:
     """
-    Fetch the most recent audit log entry for hash chaining.
-    Output: last AuditLog or None if no entries exist
+    Wait for our turn to extend the chain.
+    Output: sequence number and hash of the last entry (0 and "GENESIS" if none)
+
+    Security: PostgreSQL holds the lock until this transaction ends, so no other
+    worker, process or server can link a second entry to the same one.
     """
-    result = await db.execute(
-        select(AuditLog).order_by(desc(AuditLog.sequence_number)).limit(1)
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(:key)"), {"key": AUDIT_CHAIN_LOCK}
     )
-    return result.scalar_one_or_none()
-
-
-async def get_next_sequence_number(db: AsyncSession) -> int:
-    """
-    Get the next sequence number for a new log entry.
-    Uses MAX + 1 to ensure monotonic ordering.
-    """
-    result = await db.execute(select(func.coalesce(func.max(AuditLog.sequence_number), 0)))
-    return result.scalar() + 1
+    result = await db.execute(
+        select(AuditLog.sequence_number, AuditLog.entry_hash)
+        .order_by(desc(AuditLog.sequence_number))
+        .limit(1)
+    )
+    last = result.first()
+    return (last.sequence_number, last.entry_hash) if last else (0, "GENESIS")
 
 
 def _serialize_entry(
@@ -85,17 +92,21 @@ async def create_audit_log(
     context: Optional[Dict[str, Any]] = None,
 ) -> AuditLog:
     """
-    Create a new tamper-proof audit log entry.
+    Add a tamper-evident audit log entry to the current transaction.
     Input: event details (action, description, actor info, context)
     Output: created AuditLog entry
     Security: Entry is HMAC-signed and hash-chained to the previous entry.
-    """
-    # Get chain link — hash of the previous entry
-    last_entry = await get_last_log_entry(db)
-    previous_hash = last_entry.entry_hash if last_entry else "GENESIS"
 
-    # Get next sequence number
-    seq = await get_next_sequence_number(db)
+    The caller commits, so the change and its entry are saved together or not
+    at all. Never catch and ignore an error from here. Call this last, right
+    before the commit: other writers wait from here until the transaction ends.
+    """
+    # Send the caller's own changes first. If they have to wait for another
+    # transaction's row, that must happen before we hold the chain lock.
+    await db.flush()
+
+    last_seq, previous_hash = await _lock_chain_end(db)
+    seq = last_seq + 1
 
     # Timestamp — server-generated, never client-provided
     now = datetime.now(timezone.utc)
@@ -130,8 +141,7 @@ async def create_audit_log(
         created_at=now,
     )
     db.add(log_entry)
-    await db.commit()
-    await db.refresh(log_entry)
+    await db.flush()
     return log_entry
 
 
@@ -139,7 +149,15 @@ async def verify_audit_chain(db: AsyncSession) -> Dict[str, Any]:
     """
     Verify the integrity of the entire audit log chain.
     Output: dict with verification results and any tampered entries
-    Security: Detects deleted, modified, or inserted entries (NFR11).
+    Security: Detects modified, inserted and deleted entries (NFR11).
+
+    Reasons:
+    - invalid_hmac:  the entry was changed after it was written
+    - missing_entry: entries before this one were deleted
+    - broken_chain:  the entry is linked to a different one than the one before it
+
+    Deleting the newest entries can't be seen from the table alone, because
+    nothing after them points back. Compare total_entries with an earlier value.
     """
     result = await db.execute(
         select(AuditLog).order_by(AuditLog.sequence_number)
@@ -151,10 +169,18 @@ async def verify_audit_chain(db: AsyncSession) -> Dict[str, Any]:
 
     tampered = []
     expected_previous_hash = "GENESIS"
+    expected_sequence = 1
 
     for entry in entries:
+        # Numbers are given out without gaps, so a gap means deleted entries
+        if entry.sequence_number != expected_sequence:
+            tampered.append({
+                "sequence_number": entry.sequence_number,
+                "reason": "missing_entry",
+                "expected_sequence_number": expected_sequence,
+            })
         # Check chain link
-        if entry.previous_hash != expected_previous_hash:
+        elif entry.previous_hash != expected_previous_hash:
             tampered.append({
                 "sequence_number": entry.sequence_number,
                 "reason": "broken_chain",
@@ -182,6 +208,7 @@ async def verify_audit_chain(db: AsyncSession) -> Dict[str, Any]:
             })
 
         expected_previous_hash = entry.entry_hash
+        expected_sequence = entry.sequence_number + 1
 
     return {
         "valid": len(tampered) == 0,

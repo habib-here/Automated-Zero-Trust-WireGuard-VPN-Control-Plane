@@ -55,7 +55,7 @@ A secure, API-driven control plane for managing WireGuard VPN infrastructure. Bu
 - **Shell injection prevention** — all `wg` commands use argument lists, never `shell=True`
 
 ### Audit & Integrity
-- **Tamper-proof audit logs** — HMAC-SHA256 signed, hash-chained (blockchain-style)
+- **Tamper-evident audit logs** — HMAC-SHA256 signed, hash-chained (blockchain-style)
 - **Append-only log model** — no UPDATE or DELETE operations on audit_logs table
 - **Integrity verification** endpoint detects modified, deleted, or inserted entries
 - **Every security event logged** — logins, failures, peer changes, revocations
@@ -105,7 +105,7 @@ wireguard-vpn-control-plane/
 │   │   ├── user.py                  # Admin user model
 │   │   ├── peer.py                  # VPN peer model + lifecycle states
 │   │   ├── ip_pool.py              # IPAM allocation model
-│   │   └── audit_log.py            # Tamper-proof audit log model
+│   │   └── audit_log.py            # Tamper-evident audit log model
 │   │
 │   ├── services/                    # Business logic layer
 │   │   ├── auth_service.py          # JWT, MFA, account management
@@ -281,7 +281,7 @@ Without a WireGuard kernel module (WSL2 or a quick trial), use `docker compose -
 | FR7/NFR7 — Instant revocation | Synchronous wg peer remove |
 | FR8/NFR8 — Suspend/restore | Status toggle with IP reservation |
 | FR9/NFR9 — Key rotation | key_rotation_pending state + grace period |
-| FR10/NFR10 — Tamper-proof logs | HMAC-SHA256 + hash chain |
+| FR10/NFR10 — Tamper-evident logs | HMAC-SHA256 + hash chain |
 | FR11/NFR11 — Log verification | Integrity check endpoint |
 | FR12/NFR12 — Security scanning | SAST pipeline ready (see docs) |
 | FR13/NFR13 — RBAC | Role-based middleware on every route |

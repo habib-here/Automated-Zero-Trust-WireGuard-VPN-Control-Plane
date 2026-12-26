@@ -1,5 +1,5 @@
 """
-Audit Log Routes — Read-only access to tamper-proof security logs.
+Audit Log Routes — Read-only access to tamper-evident security logs.
 
 Security features:
 - All endpoints require authentication

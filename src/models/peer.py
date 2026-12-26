@@ -6,7 +6,7 @@ Security features:
 - Private keys are NEVER stored (generated client-side)
 - Peer state machine enforces lifecycle transitions
 - IP address linked via foreign key to prevent orphaned allocations
-- All state changes logged to tamper-proof audit trail
+- All state changes logged to tamper-evident audit trail
 
 Peer Lifecycle States (from the design statechart):
   pending_validation -> ip_assigned -> active -> suspended -> revoked -> archived

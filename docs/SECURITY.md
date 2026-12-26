@@ -116,7 +116,7 @@ This document maps the security architecture implemented in code to the threat m
 
 ---
 
-## 5. Tamper-Proof Audit Logging
+## 5. Tamper-Evident Audit Logging
 
 ### 5.1 Hash Chain Design
 - **Location:** `src/services/audit_service.py`
@@ -124,6 +124,8 @@ This document maps the security architecture implemented in code to the threat m
 - **Chain:** Each entry stores the HMAC hash of the previous entry in `previous_hash`
 - **First entry:** Uses `"GENESIS"` as the previous hash value
 - **Serialization:** Entries are serialized to deterministic JSON (`sort_keys=True`) before hashing
+- **One writer at a time:** Before reading the last entry, a writer takes a PostgreSQL advisory lock that lasts until its transaction ends. This holds across all workers, processes and servers that share the database
+- **Saved with the change:** The change and its audit entry are committed in one transaction. If the entry can't be written, the change is not saved and the request fails
 
 ### 5.2 Integrity Verification
 - **Location:** `src/services/audit_service.py` → `verify_audit_chain()`
@@ -132,7 +134,28 @@ This document maps the security architecture implemented in code to the threat m
   1. Fetches all entries ordered by sequence number
   2. For each entry: re-computes HMAC and compares to stored hash
   3. Verifies `previous_hash` matches the HMAC of the prior entry
-  4. Reports any entries with broken chains or invalid signatures
+  4. Checks that the sequence numbers have no gaps
+  5. Reports each problem with a reason
+
+| Reason | Meaning |
+|--------|---------|
+| `invalid_hmac` | The entry was changed after it was written |
+| `missing_entry` | One or more entries before this one were deleted |
+| `broken_chain` | The entry is intact and no number is missing, but it is linked to an earlier entry than its neighbour |
+
+**`broken_chain` on its own in an older installation.** Earlier versions could link two entries to the same one when requests arrived at the same moment. Those entries keep a valid signature and an unbroken number sequence. Only code that holds `AUDIT_LOG_HMAC_KEY` can produce that, so unless the key has leaked, it points to the old fault and not to tampering. `invalid_hmac` and `missing_entry` never come from the old fault. Past entries are not rewritten, so an old `broken_chain` stays in the report. Note its sequence numbers after upgrading: new ones should not appear.
+
+The old fault could also drop an entry completely, which the chain can't show. For devices, this lists the ones without a creation entry:
+
+```sql
+SELECT p.id, p.name, p.created_at FROM peers p
+WHERE NOT EXISTS (
+  SELECT 1 FROM audit_logs a
+  WHERE a.action = 'peer.created' AND a.context->>'peer_id' = p.id::text
+);
+```
+
+**Limit:** If someone deletes the newest entries, the rest is still a valid chain. To notice that, regularly store `total_entries` somewhere outside this database and check that it never goes down.
 
 ### 5.3 Append-Only Enforcement
 - **Application level:** The `audit_service.py` module only contains `INSERT` operations — no `UPDATE` or `DELETE` queries exist for the audit_logs table
