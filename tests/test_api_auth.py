@@ -11,11 +11,16 @@ Covers:
 """
 
 import os
+import time
 import pytest
+import pytest_asyncio
 import httpx
+import pyotp
 from uuid import uuid4
 from datetime import datetime, timedelta
-from typing import Dict
+from typing import Dict, Tuple
+
+from tests.conftest import wg_pubkey
 
 pytestmark = pytest.mark.api
 
@@ -152,6 +157,130 @@ class TestMFA:
         )
 
         assert response.status_code == 401
+
+
+class TestMFAPendingToken:
+    """The token issued after the password step may only be used at /mfa/verify."""
+
+    @pytest_asyncio.fixture
+    async def mfa_login(
+        self, client: httpx.AsyncClient, admin_headers: Dict[str, str]
+    ) -> Tuple[str, str]:
+        """
+        Password step for a super_admin with MFA enabled.
+        super_admin passes every role check, so only the token itself can be refused.
+        Returns: (mfa_token, totp_secret)
+        """
+        username = f"mfa_step_{uuid4().hex[:8]}"
+        credentials = {"username": username, "password": "MfaStep@Secure99!"}
+
+        response = await client.post(
+            "/api/v1/auth/register",
+            headers=admin_headers,
+            json={
+                **credentials,
+                "email": f"{username}@example.com",
+                "role": "super_admin",
+            },
+        )
+        assert response.status_code == 201, response.text
+
+        response = await client.post("/api/v1/auth/login", json=credentials)
+        assert response.status_code == 200, response.text
+        headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+        response = await client.post("/api/v1/auth/mfa/setup", headers=headers)
+        assert response.status_code == 200, response.text
+        totp_secret = response.json()["secret"]
+
+        # Drop the cookies from the login above so only the pending token is in play
+        client.cookies.clear()
+
+        response = await client.post("/api/v1/auth/login", json=credentials)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["mfa_required"] is True
+        assert "access_token" not in data
+        assert not response.cookies
+
+        return data["mfa_token"], totp_secret
+
+    @pytest.mark.parametrize("transport", ["bearer", "cookie"])
+    async def test_pending_token_rejected_by_protected_routes(
+        self, client: httpx.AsyncClient, mfa_login: Tuple[str, str], transport: str
+    ):
+        """Protected routes answer 401 until the TOTP step is complete."""
+        mfa_token, _ = mfa_login
+        headers = {}
+        if transport == "bearer":
+            headers["Authorization"] = f"Bearer {mfa_token}"
+        else:
+            client.cookies.set("access_token", mfa_token)
+
+        requests = [
+            ("GET", "/api/v1/peers/", None),
+            ("GET", "/api/v1/peers/ipam/stats", None),
+            (
+                "POST",
+                "/api/v1/peers/",
+                {"name": f"pending-{uuid4().hex[:8]}", "public_key": wg_pubkey()},
+            ),
+            ("GET", "/api/v1/auth/users", None),
+            ("POST", "/api/v1/auth/mfa/setup", None),
+            ("POST", "/api/v1/auth/logout", None),
+            ("GET", "/api/v1/audit/logs", None),
+            ("GET", "/api/v1/audit/verify", None),
+            ("GET", "/api/v1/wireguard/status", None),
+        ]
+        statuses = {}
+        for method, path, body in requests:
+            response = await client.request(method, path, headers=headers, json=body)
+            statuses[f"{method} {path}"] = response.status_code
+
+        assert statuses == {route: 401 for route in statuses}
+
+    async def test_pending_token_rejected_by_refresh(
+        self, client: httpx.AsyncClient, mfa_login: Tuple[str, str]
+    ):
+        """The pending token cannot be exchanged for a session at /refresh."""
+        mfa_token, _ = mfa_login
+        response = await client.post(
+            "/api/v1/auth/refresh", json={"refresh_token": mfa_token}
+        )
+
+        assert response.status_code == 401
+
+    async def test_totp_step_completes_login(
+        self, client: httpx.AsyncClient, mfa_login: Tuple[str, str]
+    ):
+        """A wrong code is refused; the right one returns a working access token."""
+        mfa_token, totp_secret = mfa_login
+        totp = pyotp.TOTP(totp_secret)
+        # valid_window=1 accepts the neighbouring steps, so avoid those codes too
+        now = int(time.time())
+        accepted = {totp.at(now + step * 30) for step in range(-2, 3)}
+        wrong_code = next(
+            code for code in (f"{n:06d}" for n in range(10)) if code not in accepted
+        )
+
+        response = await client.post(
+            "/api/v1/auth/mfa/verify",
+            json={"mfa_token": mfa_token, "totp_code": wrong_code},
+        )
+        assert response.status_code == 401
+
+        response = await client.post(
+            "/api/v1/auth/mfa/verify",
+            json={"mfa_token": mfa_token, "totp_code": totp.now()},
+        )
+        assert response.status_code == 200, response.text
+        access_token = response.json()["access_token"]
+
+        client.cookies.clear()
+        response = await client.get(
+            "/api/v1/peers/", headers={"Authorization": f"Bearer {access_token}"}
+        )
+        assert response.status_code == 200
 
 
 class TestJWT:
