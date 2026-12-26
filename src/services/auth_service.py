@@ -7,7 +7,7 @@ Security features (from the design sequence diagrams):
 - TOTP-based MFA using pyotp (NFR2: 5-min window, 3 attempts)
 - Account lockout after 5 failed attempts for 30 minutes (NFR1)
 - Token blacklisting on logout via Redis
-- All auth events logged to tamper-proof audit trail
+- All auth events logged to tamper-evident audit trail
 """
 
 from datetime import datetime, timedelta, timezone
@@ -171,8 +171,12 @@ async def check_and_handle_lockout(
     """
     Handle failed login tracking and account lockout.
     Input: database session, user object, whether login succeeded
+    The caller commits, together with the audit log entry.
     Security: Locks account for 30 minutes after 5 failed attempts (NFR1).
     """
+    # Lock and re-read the row, so attempts made at the same time all count
+    await db.refresh(user, with_for_update={"key_share": True})
+
     if login_success:
         # Reset counter on successful login
         user.failed_login_attempts = 0
@@ -182,7 +186,6 @@ async def check_and_handle_lockout(
         user.failed_login_attempts += 1
         if user.failed_login_attempts >= 5:
             user.locked_until = datetime.now(timezone.utc) + timedelta(minutes=30)
-    await db.commit()
 
 
 # --- User Lookup ---
@@ -240,6 +243,7 @@ async def create_user(
     Create a new administrator account.
     Input: db session, credentials, role
     Output: created User object
+    The caller commits, together with the audit log entry.
     Security: Password is hashed with bcrypt before storage.
     """
     user = User(
@@ -249,8 +253,7 @@ async def create_user(
         role=role,
     )
     db.add(user)
-    await db.commit()
-    await db.refresh(user)
+    await db.flush()
     return user
 
 
@@ -277,12 +280,13 @@ async def confirm_mfa_setup(db: AsyncSession, user: User, code: str) -> bool:
     Turn MFA on once the user proves their authenticator app works.
     Input: db session, user object, 6-digit TOTP code
     Output: True if the code was correct and MFA is now on
+    The caller commits, together with the audit log entry.
     """
     secret = get_decrypted_mfa_secret(user)
     if not secret or not verify_totp(secret, code):
         return False
     user.mfa_enabled = True
-    await db.commit()
+    await db.flush()
     return True
 
 

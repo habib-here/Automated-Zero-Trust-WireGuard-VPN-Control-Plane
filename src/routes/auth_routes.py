@@ -182,16 +182,14 @@ async def login(
     user = await get_user_by_username(db, body.username)
 
     if user is None:
-        try:
-            await create_audit_log(
-                db, action="auth.login_failed",
-                description=f"Login attempt for non-existent user '{body.username}'",
-                severity=AuditSeverity.WARNING,
-                actor_ip=client_ip,
-                context={"username": body.username},
-            )
-        except Exception:
-            pass  # Audit failure must never block auth response
+        await create_audit_log(
+            db, action="auth.login_failed",
+            description=f"Login attempt for non-existent user '{body.username}'",
+            severity=AuditSeverity.WARNING,
+            actor_ip=client_ip,
+            context={"username": body.username},
+        )
+        await db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
@@ -199,15 +197,13 @@ async def login(
 
     # Check account lockout
     if user.is_locked():
-        try:
-            await create_audit_log(
-                db, action="auth.login_locked",
-                description=f"Login attempt on locked account '{user.username}'",
-                severity=AuditSeverity.WARNING,
-                actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
-            )
-        except Exception:
-            pass  # Audit failure must never block auth response
+        await create_audit_log(
+            db, action="auth.login_locked",
+            description=f"Login attempt on locked account '{user.username}'",
+            severity=AuditSeverity.WARNING,
+            actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+        )
+        await db.commit()
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is temporarily locked. Try again later.",
@@ -216,16 +212,14 @@ async def login(
     # Verify password
     if not verify_password(body.password, user.password_hash):
         await check_and_handle_lockout(db, user, login_success=False)
-        try:
-            await create_audit_log(
-                db, action="auth.login_failed",
-                description=f"Invalid password for user '{user.username}'",
-                severity=AuditSeverity.WARNING,
-                actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
-                context={"failed_attempts": user.failed_login_attempts},
-            )
-        except Exception:
-            pass  # Audit failure must never block auth response
+        await create_audit_log(
+            db, action="auth.login_failed",
+            description=f"Invalid password for user '{user.username}'",
+            severity=AuditSeverity.WARNING,
+            actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+            context={"failed_attempts": user.failed_login_attempts},
+        )
+        await db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
@@ -287,6 +281,7 @@ async def verify_mfa(
             severity=AuditSeverity.ALERT,
             actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
         )
+        await db.commit()
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many MFA attempts. Please log in again.",
@@ -301,6 +296,7 @@ async def verify_mfa(
             severity=AuditSeverity.WARNING,
             actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
         )
+        await db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid TOTP code",
@@ -316,6 +312,7 @@ async def verify_mfa(
         severity=AuditSeverity.INFO,
         actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
     )
+    await db.commit()
 
     return _issue_session(response, user)
 
@@ -415,6 +412,7 @@ async def register_user(
         actor_ip=request.client.host,
         context={"new_user_id": str(new_user.id), "role": body.role},
     )
+    await db.commit()
 
     return new_user
 
@@ -471,6 +469,7 @@ async def finish_mfa_setup(
             severity=AuditSeverity.WARNING,
             actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
         )
+        await db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid TOTP code",
@@ -483,6 +482,7 @@ async def finish_mfa_setup(
         severity=AuditSeverity.INFO,
         actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
     )
+    await db.commit()
 
     return _issue_session(response, user)
 

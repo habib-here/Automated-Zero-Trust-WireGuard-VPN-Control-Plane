@@ -10,6 +10,7 @@ tests/
 ├── test_api_auth.py         # Authentication endpoints (login, MFA, JWT, refresh, logout)
 ├── test_api_peers.py        # Peer management (create, list, lifecycle, IPAM)
 ├── test_api_audit.py        # Audit logging (list logs, chain verification)
+├── test_audit_concurrency.py  # Audit logging under load, tampering, failed writes
 ├── test_api_wireguard.py    # WireGuard status endpoint
 ├── test_api_security.py     # Security headers, input validation, RBAC, JWT attacks
 ├── test_auth.py             (legacy)
@@ -41,6 +42,16 @@ tests/
 
 - **TestAuditLogs**: List logs, pagination, filtering by action/severity, field validation
 - **TestAuditChain**: Chain verification, hash continuity, immutability enforcement
+
+Under load (test_audit_concurrency.py) — 12 tests:
+
+- **TestConcurrentAuditWrites**: Simultaneous requests and separate processes, one record per action
+- **TestTamperDetection**: Altered and deleted entries, and how an old concurrency gap differs
+- **TestFailedAuditWrite**: Nothing is saved when the audit entry can't be written
+
+These also connect to PostgreSQL directly. The address comes from `DATABASE_URL`, with the
+host `postgres` replaced by `localhost`. Set `TEST_DATABASE_URL` if yours differs, for example
+port 5433 with `docker-compose.yml`.
 
 ### 4. WireGuard Status (test_api_wireguard.py) — 10+ tests
 

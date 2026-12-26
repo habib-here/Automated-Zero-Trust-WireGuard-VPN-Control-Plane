@@ -1,5 +1,5 @@
 """
-Audit Log Model — Tamper-proof, append-only security event log.
+Audit Log Model — Tamper-evident, append-only security event log.
 
 Security features (from NFR10/NFR11):
 - Append-only: No UPDATE or DELETE operations allowed at application level

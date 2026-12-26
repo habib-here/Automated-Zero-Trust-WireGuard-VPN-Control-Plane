@@ -6,12 +6,14 @@ Security features (from the security design):
 - State machine enforces valid transitions only
 - IP allocation is atomic with peer creation (same transaction)
 - Revocation is immediate and synchronous (zero-trust, no grace period)
-- All state changes are audit-logged
+- Every state change is saved in the same transaction as its audit entry
 - Private keys are NEVER stored or transmitted through the API
 """
 
+import logging
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Awaitable, Callable
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +27,8 @@ from src.utils.validators import validate_wireguard_key, validate_peer_name, san
 from src.utils.crypto import encrypt_data, decrypt_data
 from src.models.audit_log import AuditSeverity
 from config.security_config import settings
+
+logger = logging.getLogger(__name__)
 
 
 # Valid state transitions from the design statechart
@@ -47,6 +51,44 @@ VALID_TRANSITIONS = {
 def _is_valid_transition(current: PeerStatus, target: PeerStatus) -> bool:
     """Check if a state transition is allowed by the lifecycle state machine."""
     return target in VALID_TRANSITIONS.get(current, [])
+
+
+async def _get_peer_for_update(db: AsyncSession, peer_id: UUID) -> Peer:
+    """
+    Fetch a peer and lock its row until commit, so two requests for the same
+    peer run one after the other and each audit entry matches a real change.
+    """
+    result = await db.execute(
+        select(Peer).where(Peer.id == peer_id).with_for_update()
+    )
+    peer = result.scalar_one_or_none()
+    if peer is None:
+        raise ValueError("Peer not found")
+    return peer
+
+
+@asynccontextmanager
+async def _undo_wg_on_failure(db: AsyncSession, undo: Callable[[], Awaitable[Any]]):
+    """
+    Run undo() if saving fails, so WireGuard never keeps access that the
+    database and the audit log don't know about. The error is raised again.
+    """
+    try:
+        yield
+    except Exception as error:
+        logger.error(f"Change not saved, undoing it in WireGuard: {error}")
+        try:
+            # Roll back first, so other audit writers don't wait for WireGuard
+            await db.rollback()
+        finally:
+            try:
+                await undo()
+            except Exception as undo_error:
+                logger.critical(
+                    f"WireGuard still has a change that was not saved. "
+                    f"Check it with 'wg show': {undo_error}"
+                )
+        raise
 
 
 async def create_peer(
@@ -114,13 +156,13 @@ async def create_peer(
         wg_sync_error = str(e)
         # Peer stays in IP_ASSIGNED state — admin can retry
 
-    # Commit peer + IP allocation (clean session — no audit log mixed in)
-    await db.commit()
-    await db.refresh(peer)
+    async def undo_in_wg():
+        if not wg_sync_error:
+            await remove_peer_from_wg(public_key)
 
-    # Step 7: Post-commit audit logs (best-effort — never block the response)
-    if wg_sync_error:
-        try:
+    # Step 7: Save the peer, its IP allocation and the audit entries together
+    async with _undo_wg_on_failure(db, undo_in_wg):
+        if wg_sync_error:
             await create_audit_log(
                 db,
                 action="peer.wg_sync_failed",
@@ -131,10 +173,7 @@ async def create_peer(
                 actor_ip=actor_ip,
                 context={"peer_name": name, "error": wg_sync_error},
             )
-        except Exception:
-            pass
 
-    try:
         await create_audit_log(
             db,
             action="peer.created",
@@ -150,9 +189,9 @@ async def create_peer(
                 "status": peer.status.value,
             },
         )
-    except Exception:
-        pass
+        await db.commit()
 
+    await db.refresh(peer)
     return peer
 
 
@@ -169,10 +208,7 @@ async def revoke_peer(
     Output: updated Peer object
     Security: Synchronous removal from WG server, IP released, audit logged (critical).
     """
-    peer = await db.execute(select(Peer).where(Peer.id == peer_id))
-    peer = peer.scalar_one_or_none()
-    if peer is None:
-        raise ValueError("Peer not found")
+    peer = await _get_peer_for_update(db, peer_id)
 
     if not _is_valid_transition(peer.status, PeerStatus.REVOKED):
         raise ValueError(f"Cannot revoke peer in '{peer.status.value}' state")
@@ -189,46 +225,41 @@ async def revoke_peer(
     # Step 2: Release IP address back to pool
     released_ip = await release_ip(db, peer.id)
 
-    # Step 3: Update peer status and commit
+    # Step 3: Update peer status
     peer.status = PeerStatus.REVOKED
     peer.revoked_at = datetime.now(timezone.utc)
     peer.assigned_ip = None   # Clear so the recycled IP is free for new peers
-    await db.commit()
 
-    # Step 4: Post-commit audit logs (best-effort)
+    # Step 4: Save the change and its audit entries together. If this fails, the
+    # peer stays out of WireGuard (the safe side) and the admin can try again.
     if wg_removal_error:
-        try:
-            await create_audit_log(
-                db,
-                action="peer.wg_removal_failed",
-                description=f"Failed to remove peer from WG: {wg_removal_error}",
-                severity=AuditSeverity.ALERT,
-                actor_id=actor_id,
-                actor_username=actor_username,
-                actor_ip=actor_ip,
-                context={"peer_id": str(peer_id), "error": wg_removal_error},
-            )
-        except Exception:
-            pass
-
-    try:
         await create_audit_log(
             db,
-            action="peer.revoked",
-            description=f"Peer '{peer.name}' access revoked immediately",
-            severity=AuditSeverity.CRITICAL,
+            action="peer.wg_removal_failed",
+            description=f"Failed to remove peer from WG: {wg_removal_error}",
+            severity=AuditSeverity.ALERT,
             actor_id=actor_id,
             actor_username=actor_username,
             actor_ip=actor_ip,
-            context={
-                "peer_id": str(peer.id),
-                "peer_name": peer.name,
-                "old_status": old_status,
-                "released_ip": released_ip,
-            },
+            context={"peer_id": str(peer_id), "error": wg_removal_error},
         )
-    except Exception:
-        pass
+
+    await create_audit_log(
+        db,
+        action="peer.revoked",
+        description=f"Peer '{peer.name}' access revoked immediately",
+        severity=AuditSeverity.CRITICAL,
+        actor_id=actor_id,
+        actor_username=actor_username,
+        actor_ip=actor_ip,
+        context={
+            "peer_id": str(peer.id),
+            "peer_name": peer.name,
+            "old_status": old_status,
+            "released_ip": released_ip,
+        },
+    )
+    await db.commit()
 
     return peer
 
@@ -246,10 +277,7 @@ async def suspend_peer(
     Output: updated Peer object
     Security: Removes from WG but keeps IP allocated for restoration (NFR8).
     """
-    peer = await db.execute(select(Peer).where(Peer.id == peer_id))
-    peer = peer.scalar_one_or_none()
-    if peer is None:
-        raise ValueError("Peer not found")
+    peer = await _get_peer_for_update(db, peer_id)
 
     if not _is_valid_transition(peer.status, PeerStatus.SUSPENDED):
         raise ValueError(f"Cannot suspend peer in '{peer.status.value}' state")
@@ -260,22 +288,21 @@ async def suspend_peer(
     except Exception:
         pass  # Log and continue — suspension state is still set
 
+    # Saved together with the audit entry. If this fails, the peer stays out of
+    # WireGuard (the safe side) and the admin can try again.
     peer.status = PeerStatus.SUSPENDED
-    await db.commit()
 
-    try:
-        await create_audit_log(
-            db,
-            action="peer.suspended",
-            description=f"Peer '{peer.name}' suspended — IP reserved",
-            severity=AuditSeverity.WARNING,
-            actor_id=actor_id,
-            actor_username=actor_username,
-            actor_ip=actor_ip,
-            context={"peer_id": str(peer.id), "reserved_ip": peer.assigned_ip},
-        )
-    except Exception:
-        pass
+    await create_audit_log(
+        db,
+        action="peer.suspended",
+        description=f"Peer '{peer.name}' suspended — IP reserved",
+        severity=AuditSeverity.WARNING,
+        actor_id=actor_id,
+        actor_username=actor_username,
+        actor_ip=actor_ip,
+        context={"peer_id": str(peer.id), "reserved_ip": peer.assigned_ip},
+    )
+    await db.commit()
 
     return peer
 
@@ -293,10 +320,7 @@ async def restore_peer(
     Output: updated Peer object
     Security: Only works from SUSPENDED state, requires admin authorization.
     """
-    peer = await db.execute(select(Peer).where(Peer.id == peer_id))
-    peer = peer.scalar_one_or_none()
-    if peer is None:
-        raise ValueError("Peer not found")
+    peer = await _get_peer_for_update(db, peer_id)
 
     if not _is_valid_transition(peer.status, PeerStatus.ACTIVE):
         raise ValueError(f"Cannot restore peer in '{peer.status.value}' state")
@@ -309,10 +333,13 @@ async def restore_peer(
     except Exception as e:
         raise ValueError(f"Failed to restore peer in WireGuard: {str(e)}")
 
-    peer.status = PeerStatus.ACTIVE
-    await db.commit()
+    public_key = peer.public_key
 
-    try:
+    async def undo_in_wg():
+        await remove_peer_from_wg(public_key)
+
+    async with _undo_wg_on_failure(db, undo_in_wg):
+        peer.status = PeerStatus.ACTIVE
         await create_audit_log(
             db,
             action="peer.restored",
@@ -323,8 +350,7 @@ async def restore_peer(
             actor_ip=actor_ip,
             context={"peer_id": str(peer.id), "assigned_ip": peer.assigned_ip},
         )
-    except Exception:
-        pass
+        await db.commit()
 
     return peer
 
@@ -354,10 +380,7 @@ async def initiate_key_rotation(
     - Old key preserved in previous_public_key for deadline-based eviction
     - Entire operation audit-logged with both keys recorded (NFR9)
     """
-    peer = await db.execute(select(Peer).where(Peer.id == peer_id))
-    peer = peer.scalar_one_or_none()
-    if peer is None:
-        raise ValueError("Peer not found")
+    peer = await _get_peer_for_update(db, peer_id)
 
     if not _is_valid_transition(peer.status, PeerStatus.KEY_ROTATION_PENDING):
         raise ValueError(
@@ -379,6 +402,7 @@ async def initiate_key_rotation(
         raise ValueError("New public key is already registered to another peer")
 
     old_key = peer.public_key
+    allowed_ips = peer.assigned_ip or "0.0.0.0/32"
     grace_minutes = settings.key_rotation_grace_minutes
     deadline = datetime.now(timezone.utc) + timedelta(minutes=grace_minutes)
 
@@ -386,7 +410,7 @@ async def initiate_key_rotation(
     # Client reconnects with new key during the grace window; both keys work.
     wg_error: Optional[str] = None
     try:
-        await add_peer_to_wg(new_public_key, peer.assigned_ip or "0.0.0.0/32")
+        await add_peer_to_wg(new_public_key, allowed_ips)
     except Exception as e:
         wg_error = str(e)
 
@@ -395,15 +419,17 @@ async def initiate_key_rotation(
             f"Failed to add new key to WireGuard — rotation aborted: {wg_error}"
         )
 
-    # Persist rotation state
-    peer.previous_public_key = old_key
-    peer.public_key = new_public_key
-    peer.key_rotation_deadline = deadline
-    peer.status = PeerStatus.KEY_ROTATION_PENDING
-    await db.commit()
-    await db.refresh(peer)
+    async def undo_in_wg():
+        await remove_peer_from_wg(new_public_key)
+        # WireGuard moved the address to the new key, so give it back
+        await add_peer_to_wg(old_key, allowed_ips)
 
-    try:
+    # Persist rotation state and its audit entry together
+    async with _undo_wg_on_failure(db, undo_in_wg):
+        peer.previous_public_key = old_key
+        peer.public_key = new_public_key
+        peer.key_rotation_deadline = deadline
+        peer.status = PeerStatus.KEY_ROTATION_PENDING
         await create_audit_log(
             db,
             action="peer.key_rotation_initiated",
@@ -425,9 +451,9 @@ async def initiate_key_rotation(
                 "deadline": deadline.isoformat(),
             },
         )
-    except Exception:
-        pass
+        await db.commit()
 
+    await db.refresh(peer)
     return peer
 
 
@@ -454,10 +480,7 @@ async def complete_key_rotation(
     - Rotation deadline cleared — no lingering grace window
     - Full audit trail with both old and new key recorded (NFR9)
     """
-    peer = await db.execute(select(Peer).where(Peer.id == peer_id))
-    peer = peer.scalar_one_or_none()
-    if peer is None:
-        raise ValueError("Peer not found")
+    peer = await _get_peer_for_update(db, peer_id)
 
     if peer.status != PeerStatus.KEY_ROTATION_PENDING:
         raise ValueError(
@@ -467,72 +490,61 @@ async def complete_key_rotation(
     old_key = peer.previous_public_key
     new_key = peer.public_key
 
-    if not old_key:
-        # Defensive: no previous key recorded, just clear state and activate
-        peer.status = PeerStatus.ACTIVE
-        peer.key_rotation_deadline = None
-        await db.commit()
-        return peer
-
     # NFR9: Evict the old key from WireGuard — zero-trust, immediate removal
     eviction_error: Optional[str] = None
-    try:
-        await remove_peer_from_wg(old_key)
-    except Exception as e:
-        eviction_error = str(e)
+    if old_key:  # Defensive: skip if no previous key was recorded
+        try:
+            await remove_peer_from_wg(old_key)
+        except Exception as e:
+            eviction_error = str(e)
 
     # Transition to ACTIVE regardless of WG eviction result (DB is source of truth).
     # If WG eviction failed, the audit log captures it for manual remediation.
     peer.status = PeerStatus.ACTIVE
     peer.previous_public_key = None
     peer.key_rotation_deadline = None
-    await db.commit()
-    await db.refresh(peer)
 
     if eviction_error:
-        try:
-            await create_audit_log(
-                db,
-                action="peer.key_rotation_eviction_failed",
-                description=(
-                    f"Old key eviction failed for peer '{peer.name}' — "
-                    f"manual wg removal required: {old_key[:8]}..."
-                ),
-                severity=AuditSeverity.ALERT,
-                actor_id=actor_id,
-                actor_username=actor_username,
-                actor_ip=actor_ip,
-                context={
-                    "peer_id": str(peer.id),
-                    "old_public_key": old_key,
-                    "error": eviction_error,
-                },
-            )
-        except Exception:
-            pass
-
-    try:
         await create_audit_log(
             db,
-            action="peer.key_rotation_completed",
+            action="peer.key_rotation_eviction_failed",
             description=(
-                f"Key rotation completed for peer '{peer.name}'. "
-                f"Old key evicted: {old_key[:8]}... | Active key: {new_key[:8]}..."
+                f"Old key eviction failed for peer '{peer.name}' — "
+                f"manual wg removal required: {old_key[:8]}..."
             ),
-            severity=AuditSeverity.INFO,
+            severity=AuditSeverity.ALERT,
             actor_id=actor_id,
             actor_username=actor_username,
             actor_ip=actor_ip,
             context={
                 "peer_id": str(peer.id),
-                "peer_name": peer.name,
-                "evicted_key": old_key,
-                "active_key": new_key,
-                "eviction_error": eviction_error,
+                "old_public_key": old_key,
+                "error": eviction_error,
             },
         )
-    except Exception:
-        pass
+
+    await create_audit_log(
+        db,
+        action="peer.key_rotation_completed",
+        description=(
+            f"Key rotation completed for peer '{peer.name}'. "
+            f"Old key evicted: {old_key[:8] if old_key else 'none'}... | "
+            f"Active key: {new_key[:8]}..."
+        ),
+        severity=AuditSeverity.INFO,
+        actor_id=actor_id,
+        actor_username=actor_username,
+        actor_ip=actor_ip,
+        context={
+            "peer_id": str(peer.id),
+            "peer_name": peer.name,
+            "evicted_key": old_key,
+            "active_key": new_key,
+            "eviction_error": eviction_error,
+        },
+    )
+    await db.commit()
+    await db.refresh(peer)
 
     return peer
 

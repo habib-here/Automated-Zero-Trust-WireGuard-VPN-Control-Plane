@@ -110,6 +110,7 @@ async def lifespan(app: FastAPI):
                 password=settings.admin_password,
                 role="super_admin",
             )
+            await session.commit()
             logger.info("Default super_admin created (username: admin) — set ADMIN_PASSWORD env var to override default")
 
     logger.info(f"Control Plane ready on {settings.app_host}:{settings.app_port}")
@@ -128,7 +129,7 @@ app = FastAPI(
     description=(
         "Secure API-driven control plane for managing WireGuard VPN infrastructure. "
         "Features JWT+MFA authentication, RBAC, deterministic IPAM, "
-        "tamper-proof audit logging, and real-time WireGuard synchronization."
+        "tamper-evident audit logging, and real-time WireGuard synchronization."
     ),
     version="1.0.0",
     lifespan=lifespan,
