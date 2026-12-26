@@ -25,9 +25,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
           cache: "pip"
@@ -67,7 +67,7 @@ jobs:
     needs: lint        # don't bother if lint fails
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install wireguard-tools (needed by conftest wg_pubkey())
         run: sudo apt-get install -y wireguard-tools
@@ -133,7 +133,7 @@ jobs:
           done
           curl -sf http://localhost:8000/health || (docker compose -f docker-compose.wsl.yml logs api && exit 1)
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
           cache: "pip"
@@ -168,7 +168,7 @@ jobs:
     needs: lint        # lint must pass before we waste build time
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build production image
         run: docker build -t wg-control-plane:ci .
