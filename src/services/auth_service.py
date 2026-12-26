@@ -10,6 +10,7 @@ Security features (from the design sequence diagrams):
 - All auth events logged to tamper-evident audit trail
 """
 
+import hmac
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
 from uuid import UUID, uuid4
@@ -150,15 +151,30 @@ def get_mfa_qr_code(secret: str, username: str) -> str:
     return base64.b64encode(buffer.getvalue()).decode()
 
 
+def matching_totp_step(secret: str, code: str) -> Optional[int]:
+    """
+    Find the 30-second step that a TOTP code belongs to.
+    Input: base32 secret, 6-digit TOTP code
+    Output: number of the step, or None if the code is wrong
+    Security: Accepts the step before and after the current one, for clocks that
+    differ. The caller has to make sure that each step is used only once.
+    """
+    totp = pyotp.TOTP(secret)
+    now = int(datetime.now(timezone.utc).timestamp())
+    for moment in (now, now - totp.interval, now + totp.interval):
+        if hmac.compare_digest(totp.at(moment).encode(), code.encode()):
+            return moment // totp.interval
+    return None
+
+
 def verify_totp(secret: str, code: str) -> bool:
     """
     Verify a TOTP code against the user's secret.
     Input: base32 secret, 6-digit TOTP code
     Output: True if valid within the current time window
-    Security: valid_window=1 allows 30-second clock skew tolerance.
+    Security: One step before and after allows 30-second clock skew tolerance.
     """
-    totp = pyotp.TOTP(secret)
-    return totp.verify(code, valid_window=1)
+    return matching_totp_step(secret, code) is not None
 
 
 # --- Account Lockout ---
@@ -175,6 +191,7 @@ async def check_and_handle_lockout(
     Security: Locks account for 30 minutes after 5 failed attempts (NFR1).
     """
     # Lock and re-read the row, so attempts made at the same time all count
+    await db.flush()  # re-reading would drop changes that weren't sent yet
     await db.refresh(user, with_for_update={"key_share": True})
 
     if login_success:
@@ -265,29 +282,14 @@ async def start_mfa_setup(db: AsyncSession, user: User) -> Dict[str, str]:
     Input: db session, user object
     Output: dict with secret and base64 QR code image
     Security: Secret is encrypted with Fernet before database storage. MFA stays
-    off until confirm_mfa_setup() sees a correct code, so a failed scan can't
-    lock the user out. Calling this again replaces the unconfirmed secret.
+    off until a correct code is entered, so a failed scan can't lock the user out.
+    Calling this again replaces the unconfirmed secret.
     """
     secret = generate_mfa_secret()
     user.mfa_secret_encrypted = encrypt_data(secret)
     await db.commit()
     qr_code = get_mfa_qr_code(secret, user.username)
     return {"secret": secret, "qr_code": qr_code}
-
-
-async def confirm_mfa_setup(db: AsyncSession, user: User, code: str) -> bool:
-    """
-    Turn MFA on once the user proves their authenticator app works.
-    Input: db session, user object, 6-digit TOTP code
-    Output: True if the code was correct and MFA is now on
-    The caller commits, together with the audit log entry.
-    """
-    secret = get_decrypted_mfa_secret(user)
-    if not secret or not verify_totp(secret, code):
-        return False
-    user.mfa_enabled = True
-    await db.flush()
-    return True
 
 
 def get_decrypted_mfa_secret(user: User) -> Optional[str]:

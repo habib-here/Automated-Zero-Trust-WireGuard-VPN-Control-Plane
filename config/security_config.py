@@ -81,7 +81,7 @@ class SecuritySettings(BaseSettings):
         return [*old, self.audit_log_hmac_key]
 
     # --- Rate Limiting ---
-    rate_limit_login: str = "5/minute"
+    rate_limit_login: str = "5/minute;30/hour"
     rate_limit_mfa: str = "10/minute"
     rate_limit_register: str = "10/minute"
     rate_limit_api: str = "60/minute"

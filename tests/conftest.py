@@ -4,7 +4,8 @@ Shared pytest fixtures for API integration tests.
 Fixtures:
 - client: httpx.AsyncClient for all tests (FUNCTION-scoped — fresh per test)
 - sign_in(): Full login (password + one-time code), setting MFA up when needed
-- admin_totp_secret: One-time code secret of the default admin (session-scoped)
+- admin_session: Tokens of the default admin (session-scoped)
+- next_code(): One-time code that wasn't used to sign in yet
 - admin_token/admin_headers: Default admin account (function-scoped)
 - mfa_admin: Fresh admin user — returns (headers, totp_secret).
              Used for revoke operations, which ask for a live one-time code.
@@ -16,6 +17,7 @@ Fixtures:
 import asyncio
 import os
 import sys
+import time
 import subprocess
 import pytest
 import pytest_asyncio
@@ -99,6 +101,14 @@ def check_server_running():
 # Token fixtures
 # ---------------------------------------------------------------------------
 
+def next_code(totp_secret: str) -> str:
+    """
+    The one-time code after the current one, which the API already accepts.
+    The current one may have been used to sign in, and each code works once.
+    """
+    return pyotp.TOTP(totp_secret).at(int(time.time()) + 30)
+
+
 async def sign_in(
     username: str, password: str, totp_secret: Optional[str] = None
 ) -> Tuple[Dict[str, str], str]:
@@ -132,36 +142,37 @@ async def sign_in(
             path = "/api/v1/auth/mfa/verify"
 
         r = await c.post(path, json={**body, "totp_code": pyotp.TOTP(totp_secret).now()})
+        if r.status_code == 401 and "already used" in r.text:
+            # Each code works once. The next one is accepted a bit early.
+            r = await c.post(path, json={**body, "totp_code": next_code(totp_secret)})
         if r.status_code != 200:
             pytest.fail(f"One-time code step failed for {username}: {r.text}")
         return r.json(), totp_secret
 
 
 @pytest.fixture(scope="session")
-def admin_totp_secret(request, check_server_running) -> str:
+def admin_session(request, check_server_running) -> Dict[str, str]:
     """
-    One-time code secret of the default admin.
+    Tokens of the default admin, who signs in once for all tests: a one-time code
+    works only once, so signing in for every test would take 30 seconds each.
     The first run sets MFA up. The secret is kept in pytest's cache, so later
     runs against the same database can sign in too.
     """
     key = f"wg_control_plane/admin_totp_secret/{BASE_URL.replace('/', '_')}"
     known = os.environ.get("ADMIN_TOTP_SECRET") or request.config.cache.get(key, None)
-    _, secret = asyncio.run(
+    tokens, secret = asyncio.run(
         sign_in(DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_PASSWORD, known)
     )
     request.config.cache.set(key, secret)
-    return secret
+    return tokens
 
 
-@pytest_asyncio.fixture(scope="function")
-async def admin_token(admin_totp_secret: str) -> str:
+@pytest.fixture(scope="function")
+def admin_token(admin_session: Dict[str, str]) -> str:
     """
     Get JWT access token for default admin account.
     """
-    tokens, _ = await sign_in(
-        DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_PASSWORD, admin_totp_secret
-    )
-    return tokens["access_token"]
+    return admin_session["access_token"]
 
 
 @pytest.fixture(scope="function")
@@ -209,6 +220,26 @@ def viewer_headers(viewer_token: str) -> Dict[str, str]:
     return {"Authorization": f"Bearer {viewer_token}"}
 
 
+@pytest_asyncio.fixture(scope="function")
+async def new_user(admin_headers: Dict[str, str]) -> Dict[str, str]:
+    """
+    Username and password of a new super_admin who has no MFA yet.
+    super_admin passes every role check, so only the token can be refused.
+    """
+    username = f"new_{uuid4().hex[:8]}"
+    credentials = {"username": username, "password": "NewUser@Secure99!"}
+    async with httpx.AsyncClient(base_url=BASE_URL, timeout=10) as c:
+        r = await c.post(
+            "/api/v1/auth/register",
+            headers=admin_headers,
+            json={**credentials, "email": f"{username}@example.com", "role": "super_admin"},
+        )
+        if r.status_code != 201:
+            pytest.fail(f"Failed to create user: {r.text}")
+        assert r.json()["mfa_enabled"] is False
+    return credentials
+
+
 # ---------------------------------------------------------------------------
 # MFA-enabled admin fixture — required for revoke (2FA guard)
 # ---------------------------------------------------------------------------
@@ -226,7 +257,7 @@ async def mfa_admin(
     Usage in tests:
         async def test_revoke(self, client, test_peer, mfa_admin):
             mfa_headers, totp_secret = mfa_admin
-            code = pyotp.TOTP(totp_secret).now()
+            code = next_code(totp_secret)
             await client.post(f"/api/v1/peers/{test_peer['id']}/revoke",
                               headers=mfa_headers, json={"totp_code": code})
     """
@@ -254,7 +285,7 @@ async def mfa_admin(
     headers = {"Authorization": f"Bearer {tokens['access_token']}"}
 
     # Yield the auth headers and the raw TOTP secret to the test.
-    # The test generates fresh codes via:  pyotp.TOTP(totp_secret).now()
+    # The test generates fresh codes via:  next_code(totp_secret)
     yield headers, totp_secret
     # Note: the user is left in the DB — it's uniquely named so it won't
     # conflict with other runs, and CI tears the whole stack down afterwards.
@@ -312,7 +343,7 @@ async def test_peer(
     # Cleanup: revoke with live TOTP code (2FA guard)
     mfa_headers, totp_secret = mfa_admin
     try:
-        code = pyotp.TOTP(totp_secret).now()
+        code = next_code(totp_secret)
         await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
             headers=mfa_headers,
@@ -356,7 +387,7 @@ async def another_test_peer(
     # Cleanup: revoke with live TOTP code (2FA guard)
     mfa_headers, totp_secret = mfa_admin
     try:
-        code = pyotp.TOTP(totp_secret).now()
+        code = next_code(totp_secret)
         await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
             headers=mfa_headers,

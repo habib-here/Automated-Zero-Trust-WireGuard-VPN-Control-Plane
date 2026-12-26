@@ -13,10 +13,9 @@ Covers:
 
 import pytest
 import httpx
-import pyotp
 from uuid import uuid4
 from typing import Dict, Tuple
-from tests.conftest import wg_pubkey
+from tests.conftest import wg_pubkey, next_code
 
 pytestmark = pytest.mark.api
 
@@ -58,7 +57,7 @@ class TestCreatePeer:
         await client.post(
             f"/api/v1/peers/{data['id']}/revoke",
             headers=mfa_headers,
-            json={"totp_code": pyotp.TOTP(totp_secret).now()},
+            json={"totp_code": next_code(totp_secret)},
         )
 
     async def test_create_peer_same_name_allowed(
@@ -214,7 +213,7 @@ class TestCreatePeer:
         await client.post(
             f"/api/v1/peers/{data['id']}/revoke",
             headers=mfa_headers,
-            json={"totp_code": pyotp.TOTP(totp_secret).now()},
+            json={"totp_code": next_code(totp_secret)},
         )
 
 
@@ -437,7 +436,7 @@ class TestPeerLifecycle:
         response = await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
             headers=mfa_headers,
-            json={"totp_code": pyotp.TOTP(totp_secret).now()},
+            json={"totp_code": next_code(totp_secret)},
         )
 
         assert response.status_code == 200
@@ -508,7 +507,7 @@ class TestPeerLifecycle:
         response = await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
             headers=mfa_headers,
-            json={"totp_code": pyotp.TOTP(totp_secret).now()},
+            json={"totp_code": next_code(totp_secret)},
         )
 
         assert response.status_code == 200
@@ -530,7 +529,7 @@ class TestPeerLifecycle:
         await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
             headers=mfa_headers,
-            json={"totp_code": pyotp.TOTP(totp_secret).now()},
+            json={"totp_code": next_code(totp_secret)},
         )
 
         # Try to restore — should fail (revoked is a terminal state)
@@ -641,7 +640,7 @@ class TestIPAM:
         await client.post(
             f"/api/v1/peers/{peer_id}/revoke",
             headers=mfa_headers,
-            json={"totp_code": pyotp.TOTP(totp_secret).now()},
+            json={"totp_code": next_code(totp_secret)},
         )
 
     async def test_ipam_ip_released_on_revoke(
@@ -668,7 +667,7 @@ class TestIPAM:
         await client.post(
             f"/api/v1/peers/{test_peer['id']}/revoke",
             headers=mfa_headers,
-            json={"totp_code": pyotp.TOTP(totp_secret).now()},
+            json={"totp_code": next_code(totp_secret)},
         )
 
         # Get stats after revoke
