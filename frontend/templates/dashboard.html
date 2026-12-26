@@ -63,6 +63,24 @@
       </button>
     </div>
 
+    <!-- First login: set up the authenticator app -->
+    <div id="login-setup" class="d-none">
+      <p class="login-step-hint">Scan this with an <span>authenticator app</span>, then enter the 6-digit code it shows</p>
+      <div class="login-qr" id="setup-qr"></div>
+      <div class="field-group">
+        <div class="field-lbl">Can't scan? Enter this key</div>
+        <div class="login-key" id="setup-key"></div>
+      </div>
+      <div class="field-group">
+        <label class="field-lbl" for="setup-code">Authenticator Code</label>
+        <input type="text" id="setup-code" class="field-input mono" inputmode="numeric"
+               placeholder="000000" maxlength="6" autocomplete="one-time-code">
+      </div>
+      <button onclick="handleSetup()" id="setup-btn" class="btn btn-full prim">
+        Turn On and Sign In →
+      </button>
+    </div>
+
     <div id="login-error" class="login-err d-none"></div>
   </div>
 </div>

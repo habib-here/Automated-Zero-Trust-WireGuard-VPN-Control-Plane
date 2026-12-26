@@ -451,22 +451,16 @@ class TestPeerLifecycle:
         admin_headers: Dict[str, str],
         test_peer: Dict,
     ):
-        """Revoke without TOTP (admin has no MFA) returns 403.
+        """Revoke without a one-time code is refused.
 
         Verifies that the 2FA guard is actually enforced server-side.
-        The default admin has no MFA enrolled → server blocks the revoke.
         """
-        peer_id = test_peer["id"]
-
-        # No totp_code in body — the default admin has no MFA → 403
         response = await client.post(
-            f"/api/v1/peers/{peer_id}/revoke",
+            f"/api/v1/peers/{test_peer['id']}/revoke",
             headers=admin_headers,
-            json={"totp_code": "000000"},  # admin has no MFA → 403 before TOTP check
         )
 
-        assert response.status_code == 403
-        assert "MFA must be enabled" in response.json()["detail"]
+        assert response.status_code == 422
 
     async def test_revoke_invalid_totp_rejected(
         self,

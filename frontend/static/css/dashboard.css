@@ -212,6 +212,9 @@ tbody tr{cursor:pointer}
 .login-err{background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.25);color:var(--err);padding:8px 10px;font-size:10px;margin-top:12px}
 .login-step-hint{font-size:10px;color:var(--t2);text-align:center;margin-bottom:18px;letter-spacing:.04em}
 .login-step-hint span{color:var(--t1)}
+.login-qr{width:180px;margin:0 auto 18px;padding:10px;background:#fff}
+.login-qr img{display:block;width:160px;height:160px;image-rendering:pixelated}
+.login-key{background:var(--bg);border:1px solid var(--b);padding:8px 10px;font-size:11px;line-height:1.7;letter-spacing:.08em;color:var(--t0);user-select:all}
 
 /* ── Modal (override Bootstrap for our theme) ───────────────── */
 .modal-content{background:var(--bg1)!important;border:1px solid var(--b)!important;color:var(--t0)!important;border-radius:0!important}

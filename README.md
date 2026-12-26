@@ -35,7 +35,7 @@ A secure, API-driven control plane for managing WireGuard VPN infrastructure. Bu
 
 ### Authentication & Access Control
 - **JWT-based authentication** with 15-minute access tokens (HS256 signed)
-- **TOTP-based MFA** using pyotp — QR code setup, 3-attempt limit, 5-minute window
+- **Required TOTP-based MFA** using pyotp — set up with a QR code at first login, 3-attempt limit, 5-minute window
 - **Account lockout** after 5 failed login attempts (30-minute lock)
 - **Role-Based Access Control (RBAC)** — `super_admin`, `admin`, `viewer` roles
 - **Token blacklisting** on logout via Redis (prevents token replay)
@@ -160,7 +160,7 @@ wireguard-vpn-control-plane/
 ```bash
 # 1. Clone the repository
 git clone https://github.com/habib-here/Automated-Zero-Trust-WireGuard-VPN-Control-Plane.git
-cd wireguard-vpn-control-plane
+cd Automated-Zero-Trust-WireGuard-VPN-Control-Plane
 
 # 2. Create virtual environment
 python -m venv venv
@@ -192,14 +192,36 @@ python main.py
 
 # 8. Access the dashboard
 # Open http://localhost:8000 in your browser
-# Default login: admin / Admin@SecureVPN2026!
+# Log in as "admin" with the ADMIN_PASSWORD from your .env
+```
+
+### First Login
+
+Every account needs an authenticator app such as Google Authenticator or Authy. The first login shows a QR code. Scan it and enter the 6-digit code to finish. MFA turns on only after a correct code, so if the scan fails, just log in again for a new QR code.
+
+Set your own `ADMIN_PASSWORD` before the first start, and log in as `admin` right away. Whoever logs in first with that password sets up the authenticator.
+
+If someone loses their authenticator, an operator with database access can reset it. The next login shows a new QR code:
+
+```sql
+UPDATE users SET mfa_enabled = false, mfa_secret_encrypted = NULL WHERE username = 'admin';
 ```
 
 ### Docker Deployment
 
+Create `.env` as in steps 4 and 5 above, then point it at the containers. Use the same password in both lines:
+
 ```bash
-docker-compose up -d
+DB_PASSWORD=your_password
+DATABASE_URL=postgresql+asyncpg://vpnadmin:your_password@postgres:5432/wg_control_plane
+REDIS_URL=redis://redis:6379/0
 ```
+
+```bash
+docker compose up -d --build
+```
+
+Without a WireGuard kernel module (WSL2 or a quick trial), use `docker compose -f docker-compose.wsl.yml up -d --build`. It runs everything except the real `wg` calls.
 
 ---
 
@@ -208,12 +230,13 @@ docker-compose up -d
 ### Authentication
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
-| POST | `/api/v1/auth/login` | Login (password) | No |
+| POST | `/api/v1/auth/login` | Login (password). Returns an MFA token, or a setup token on first login | No |
+| POST | `/api/v1/auth/mfa/setup` | First login: get the QR code | No (uses setup token) |
+| POST | `/api/v1/auth/mfa/setup/confirm` | First login: confirm the first code | No (uses setup token) |
 | POST | `/api/v1/auth/mfa/verify` | MFA verification | No (uses MFA token) |
 | POST | `/api/v1/auth/refresh` | Refresh access token | No (uses refresh token) |
 | POST | `/api/v1/auth/logout` | Logout + blacklist token | Yes |
 | POST | `/api/v1/auth/register` | Create new admin | Yes (super_admin) |
-| POST | `/api/v1/auth/mfa/setup` | Enable MFA | Yes |
 
 ### Peer Management
 | Method | Endpoint | Description | Auth Required |

@@ -3,6 +3,7 @@ Authentication Routes — Login, MFA verification, token refresh, logout.
 
 Security features:
 - Two-step login: password check -> MFA verification
+- MFA is required: an account without it must set it up before it gets a session
 - Rate limiting on login endpoint (5/minute per IP)
 - Account lockout after 5 failed attempts
 - Token blacklisting on logout
@@ -16,6 +17,7 @@ Security features:
 
 from datetime import timedelta
 from typing import List, Optional
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -27,10 +29,13 @@ from src.services.auth_service import (
     create_access_token,
     create_refresh_token,
     decode_token,
+    get_user_by_id,
     verify_totp,
     get_decrypted_mfa_secret,
     check_and_handle_lockout,
-    setup_mfa,
+    create_mfa_setup_token,
+    start_mfa_setup,
+    confirm_mfa_setup,
     create_user,
     list_users,
 )
@@ -50,12 +55,16 @@ from src.controllers.schemas import (
     RefreshRequest,
     UserCreateRequest,
     UserResponse,
+    MFASetupRequiredResponse,
+    MFASetupRequest,
+    MFASetupConfirmRequest,
     MFASetupResponse,
     MessageResponse,
 )
 from src.utils.crypto import verify_password
 from src.utils.validators import validate_username, validate_password_strength
 from src.models.audit_log import AuditSeverity
+from src.models.user import User
 from config.security_config import settings
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
@@ -101,26 +110,69 @@ def _clear_auth_cookies(response: Response) -> None:
     response.delete_cookie(key="refresh_token", path="/", samesite="strict")
 
 
+def _issue_session(response: Response, user: User) -> TokenResponse:
+    """
+    Issue access + refresh tokens and set them as cookies.
+    Security: Call only after a correct one-time code (or from a refresh token
+    that came from one). The mfa claim is what protected routes check.
+    """
+    access_token = create_access_token(
+        data={"sub": str(user.id), "role": user.role, "mfa": True}
+    )
+    refresh_token = create_refresh_token(data={"sub": str(user.id), "mfa": True})
+
+    # Lock tokens into httpOnly cookies — XSS cannot steal what JS cannot read
+    _set_auth_cookies(response, access_token, refresh_token)
+
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_in=settings.jwt_access_token_expire_minutes * 60,
+    )
+
+
+async def _user_from_setup_token(db: AsyncSession, setup_token: str) -> User:
+    """Return the user a setup token belongs to, if they still need MFA setup."""
+    payload = decode_token(setup_token)
+    if payload is None or payload.get("type") != "mfa_setup":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired setup token. Please log in again.",
+        )
+
+    # Lock the row, so a second setup request can't replace a secret that is
+    # being confirmed right now
+    user = await get_user_by_id(db, UUID(payload["sub"]), for_update=True)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    if user.mfa_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="MFA is already enabled. Please log in again.",
+        )
+    return user
+
+
 # Route-level rate limiter — uses the same key function as the app limiter
 limiter = Limiter(key_func=get_remote_address)
 
 
 @router.post(
     "/login",
-    response_model=MFAPendingResponse | TokenResponse,
+    response_model=MFAPendingResponse | MFASetupRequiredResponse,
     summary="Step 1: Authenticate with username and password",
 )
 @limiter.limit(settings.rate_limit_login)
 async def login(
     request: Request,
-    response: Response,
     body: LoginRequest,
     db: AsyncSession = Depends(get_db),
 ):
     """
     Authenticate an administrator with username and password.
     If MFA is enabled, returns a temporary token for the MFA step.
-    If MFA is not enabled, returns JWT tokens directly.
+    If MFA is not set up yet, returns a temporary token for the setup step.
+    A session is only issued after a correct one-time code.
 
     Security: Generic "Invalid credentials" message prevents username enumeration.
     """
@@ -187,29 +239,8 @@ async def login(
         )
         return MFAPendingResponse(mfa_token=mfa_token)
 
-    # No MFA — issue tokens directly
-    await check_and_handle_lockout(db, user, login_success=True)
-
-    access_token = create_access_token(
-        data={"sub": str(user.id), "role": user.role}
-    )
-    refresh_token = create_refresh_token(data={"sub": str(user.id)})
-
-    await create_audit_log(
-        db, action="auth.login_success",
-        description=f"User '{user.username}' logged in successfully (no MFA)",
-        severity=AuditSeverity.INFO,
-        actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
-    )
-
-    # Lock tokens into httpOnly cookies — XSS cannot steal what JS cannot read
-    _set_auth_cookies(response, access_token, refresh_token)
-
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        expires_in=settings.jwt_access_token_expire_minutes * 60,
-    )
+    # No MFA yet — the user has to set it up before they get a session
+    return MFASetupRequiredResponse(setup_token=create_mfa_setup_token(user.id))
 
 
 @router.post(
@@ -242,8 +273,6 @@ async def verify_mfa(
         )
 
     user_id = payload.get("sub")
-    from src.services.auth_service import get_user_by_id
-    from uuid import UUID
     user = await get_user_by_id(db, UUID(user_id))
 
     if user is None:
@@ -281,11 +310,6 @@ async def verify_mfa(
     await reset_mfa_attempts(user_id)
     await check_and_handle_lockout(db, user, login_success=True)
 
-    access_token = create_access_token(
-        data={"sub": str(user.id), "role": user.role}
-    )
-    refresh_token = create_refresh_token(data={"sub": str(user.id)})
-
     await create_audit_log(
         db, action="auth.login_success",
         description=f"User '{user.username}' logged in with MFA",
@@ -293,14 +317,7 @@ async def verify_mfa(
         actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
     )
 
-    # Lock tokens into httpOnly cookies — XSS cannot steal what JS cannot read
-    _set_auth_cookies(response, access_token, refresh_token)
-
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        expires_in=settings.jwt_access_token_expire_minutes * 60,
-    )
+    return _issue_session(response, user)
 
 
 @router.post("/refresh", response_model=TokenResponse, summary="Refresh access token")
@@ -331,31 +348,17 @@ async def refresh_token(
         )
 
     payload = decode_token(rt)
-    if payload is None or payload.get("type") != "refresh":
+    if payload is None or payload.get("type") != "refresh" or not payload.get("mfa"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired refresh token",
         )
 
-    from src.services.auth_service import get_user_by_id
-    from uuid import UUID
     user = await get_user_by_id(db, UUID(payload["sub"]))
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
 
-    access_token = create_access_token(
-        data={"sub": str(user.id), "role": user.role}
-    )
-    new_refresh = create_refresh_token(data={"sub": str(user.id)})
-
-    # Rotate cookies with the new token pair
-    _set_auth_cookies(response, access_token, new_refresh)
-
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=new_refresh,
-        expires_in=settings.jwt_access_token_expire_minutes * 60,
-    )
+    return _issue_session(response, user)
 
 
 @router.post("/logout", response_model=MessageResponse, summary="Logout and blacklist token")
@@ -416,20 +419,72 @@ async def register_user(
     return new_user
 
 
-@router.post("/mfa/setup", response_model=MFASetupResponse, summary="Enable MFA for current user")
-async def enable_mfa(
+@router.post(
+    "/mfa/setup",
+    response_model=MFASetupResponse,
+    summary="Start MFA setup during login",
+)
+@limiter.limit(settings.rate_limit_mfa)
+async def begin_mfa_setup(
+    request: Request,
+    body: MFASetupRequest,
     db: AsyncSession = Depends(get_db),
-    user=Depends(get_current_user),
 ):
     """
-    Generate MFA secret and QR code for the current user.
-    Security: Secret is encrypted before storage, QR code shown only once.
-    """
-    if user.mfa_enabled:
-        raise HTTPException(status_code=400, detail="MFA is already enabled")
+    Generate an MFA secret and QR code for a user who has none yet.
+    Input: setup token from login
 
-    result = await setup_mfa(db, user)
+    Security: Secret is encrypted before storage. MFA turns on only after
+    /mfa/setup/confirm, so calling this again just gives a new QR code.
+    """
+    user = await _user_from_setup_token(db, body.setup_token)
+    result = await start_mfa_setup(db, user)
     return MFASetupResponse(secret=result["secret"], qr_code=result["qr_code"])
+
+
+@router.post(
+    "/mfa/setup/confirm",
+    response_model=TokenResponse,
+    summary="Finish MFA setup and complete login",
+)
+@limiter.limit(settings.rate_limit_mfa)
+async def finish_mfa_setup(
+    request: Request,
+    response: Response,
+    body: MFASetupConfirmRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Turn MFA on with the first code from the authenticator app.
+    Input: setup token from login + 6-digit TOTP code
+    Output: JWT access + refresh tokens
+
+    Security: A wrong code leaves MFA off, so the user can try again.
+    """
+    user = await _user_from_setup_token(db, body.setup_token)
+    client_ip = request.client.host if request.client else "unknown"
+
+    if not await confirm_mfa_setup(db, user, body.totp_code):
+        await create_audit_log(
+            db, action="auth.mfa_failed",
+            description=f"Invalid TOTP code during MFA setup for user '{user.username}'",
+            severity=AuditSeverity.WARNING,
+            actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid TOTP code",
+        )
+
+    await check_and_handle_lockout(db, user, login_success=True)
+    await create_audit_log(
+        db, action="auth.mfa_enabled",
+        description=f"User '{user.username}' set up MFA and logged in",
+        severity=AuditSeverity.INFO,
+        actor_id=user.id, actor_username=user.username, actor_ip=client_ip,
+    )
+
+    return _issue_session(response, user)
 
 
 @router.get(
